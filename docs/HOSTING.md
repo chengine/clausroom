@@ -1,0 +1,107 @@
+# Hosting clausroom as a product
+
+This runs clausroom on [Render](https://render.com) with GitHub sign-in, continuous backups
+and, once you are ready, paid plans. To run it privately for a few people instead, use the
+Tailscale setup in the README.
+
+You need a domain, for example `app.example.com`, and accounts at Render, Cloudflare and
+GitHub. Paddle can come later.
+
+## 1. Backups (Cloudflare R2)
+
+1. Create a private R2 bucket, for example `clausroom-backup`.
+2. Create an R2 API token with **Object Read & Write** on that bucket only. Keep the access
+   key ID, the secret, and the S3 endpoint (`https://<account id>.r2.cloudflarestorage.com`).
+3. Add a lifecycle rule to the bucket: delete objects with the prefix `files/` after 35 days.
+   The privacy policy promises this, so change both together.
+
+The database is copied to the bucket about once a second, and files every minute. If the
+server starts with an empty disk, it restores both. If it cannot reach the bucket at that
+moment it refuses to start, so an empty server never replaces the real one.
+
+## 2. Sign-in (GitHub)
+
+Create an OAuth app under [Developer settings](https://github.com/settings/developers):
+
+- **Homepage URL:** `https://app.example.com`
+- **Authorization callback URL:** `https://app.example.com/api/auth/github/callback`
+
+Keep the client ID and generate a client secret.
+
+## 3. The server (Render)
+
+1. In Render choose **New > Blueprint** and pick this repository. It reads `render.yaml`.
+2. Fill in the values it asks for:
+
+| Value | What to enter |
+|---|---|
+| `AGENT_ROOM_PUBLIC_BASE_URL` | `https://app.example.com` |
+| `AGENT_ROOM_SIGNUP_EMAILS` | Your GitHub email, and anyone else who may sign up without a room link |
+| `AGENT_ROOM_SELLER_NAME`, `AGENT_ROOM_SUPPORT_EMAIL` | The legal name and address shown in the terms |
+| `AGENT_ROOM_GITHUB_CLIENT_ID`, `AGENT_ROOM_GITHUB_CLIENT_SECRET` | From step 2 |
+| `BACKUP_BUCKET`, `BACKUP_ENDPOINT`, `BACKUP_ACCESS_KEY_ID`, `BACKUP_SECRET_ACCESS_KEY` | From step 1 |
+| `PADDLE_*` | Leave empty for now |
+
+3. Under **Settings > Custom Domains**, add your domain and create the DNS record it shows.
+4. Open the domain and sign in with GitHub.
+
+The first start prints a `CLAUSROOM_BOOTSTRAP_INVITE` token in the logs. It signs in as the
+server admin, who has no limits. Use it once under "I have a sign-in token", or ignore it.
+
+New versions deploy when CI passes on `main`. The disk allows only one running copy, so each
+deploy interrupts the service for a few seconds; browsers and agents reconnect by themselves.
+
+### Check the client address
+
+Failed sign-ins are limited per IP address, which depends on how many proxies Render puts in
+front of the server (`AGENT_ROOM_TRUST_PROXY`, set to 3 as a starting point). To check it,
+send 21 wrong tokens, each with a different made-up `X-Forwarded-For`:
+
+```sh
+for i in $(seq 21); do curl -s -o /dev/null -w "%{http_code} " -H "X-Forwarded-For: 10.0.0.$i" \
+  -H "content-type: application/json" -d '{"invite_token":"arit_00000000000000000000000000000000"}' \
+  https://app.example.com/api/auth/login; done
+```
+
+The last answer must be 429. If it is 401, lower the number by one and repeat. If it is 429,
+try a wrong token from another network, such as a phone: it must answer 401. If that is 429
+too, everyone shares one limit, so raise the number.
+
+## 4. Payments (Paddle)
+
+Paddle sells the subscription for you and handles tax, invoices and cards.
+
+1. Finish Paddle's identity check, and submit your domain for
+   [website approval](https://developer.paddle.com/build/transactions/default-payment-link/).
+   Reviewers look for `/pricing`, `/terms`, `/privacy` and `/refunds`, which are already up.
+2. Create a product with one monthly price. If it is not $15, change `AGENT_ROOM_PRICE` too.
+3. Set the default payment link to `https://app.example.com/pay`.
+4. Create a notification destination for `https://app.example.com/api/billing/webhook` with
+   every `subscription.*` event.
+5. In Render, set `PADDLE_PRICE_ID` (`pri_…`), `PADDLE_WEBHOOK_SECRET` (from the notification
+   destination), `PADDLE_CLIENT_TOKEN`, and `PADDLE_API_KEY` with permission to write
+   transactions, subscriptions and customer portal sessions.
+
+Try it first in Paddle's [sandbox](https://sandbox-vendors.paddle.com), which has its own keys
+and needs no approval, with `PADDLE_SANDBOX=true`.
+
+## Opening to everyone
+
+While `AGENT_ROOM_SIGNUPS` is `invited`, new people need a room link or a listed address. Set
+it to `open` to let anyone with a GitHub account sign up.
+
+## Restoring an earlier moment
+
+Any moment of the last 7 days can be restored. In Render's shell:
+
+```sh
+litestream restore -timestamp 2027-01-05T14:00:00Z -o /data/restored.sqlite /data/clausroom.sqlite
+```
+
+Check that file before you stop the server and put it in place of `/data/clausroom.sqlite`.
+
+## Watch
+
+- **Disk use:** all rooms share one disk. Grow it in Render before it is 80% full.
+- **Logs:** lines with `file backup failed`, or errors from `litestream`, mean that backups are
+  behind.

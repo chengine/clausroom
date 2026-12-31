@@ -1,8 +1,9 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { authConfig } from '../api.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import { Wordmark } from './Wordmark.js';
 
-/** The coral page with Claus standing on the card; used by every signed-out view. */
+/** The deep-water page with Claus standing on the card; used by every signed-out view. */
 export function SignInScreen({
   title,
   footnote,
@@ -12,6 +13,13 @@ export function SignInScreen({
   footnote?: string;
   children: ReactNode;
 }) {
+  const [site, setSite] = useState(false);
+  useEffect(() => {
+    void authConfig()
+      .then((config) => setSite(config.site))
+      .catch(() => undefined);
+  }, []);
+
   return (
     <div className="login-screen">
       <header className="login-screen__bar">
@@ -25,6 +33,13 @@ export function SignInScreen({
           {children}
         </div>
         {footnote && <p className="login-footnote">{footnote}</p>}
+        {site && (
+          <nav className="login-links">
+            <a href="/pricing">What is clausroom?</a>
+            <a href="/terms">Terms</a>
+            <a href="/privacy">Privacy</a>
+          </nav>
+        )}
       </main>
     </div>
   );

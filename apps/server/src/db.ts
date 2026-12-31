@@ -148,6 +148,17 @@ export interface TokenRow {
   revoked_at: string | null;
 }
 
+/** Paddle's latest word on one subscription. */
+export interface SubscriptionRow {
+  id: string;
+  user_id: string;
+  customer_id: string;
+  status: string;
+  /** When a cancellation already requested takes effect. */
+  ends_at: string | null;
+  occurred_at: string;
+}
+
 export interface RoomInviteRow {
   id: string;
   room_id: string;
@@ -417,6 +428,17 @@ CREATE TABLE IF NOT EXISTS room_invites (
   revoked_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  customer_id TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  ends_at     TEXT,
+  occurred_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_rooms_created_by ON rooms(created_by, created_at);
 CREATE INDEX IF NOT EXISTS idx_identities_user ON identities(user_id);
 CREATE INDEX IF NOT EXISTS idx_room_invites_room ON room_invites(room_id);
 CREATE INDEX IF NOT EXISTS idx_users_owner ON users(owner_user_id);
@@ -560,6 +582,58 @@ export class Store {
     this.db
       .prepare("UPDATE users SET display_name = 'Deleted user', email = NULL WHERE id = ?")
       .run(userId);
+  }
+
+  // --- subscriptions -----------------------------------------------------------
+
+  /** Events can arrive late or twice, so an older one never replaces a newer one. */
+  saveSubscription(row: SubscriptionRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO subscriptions (id, user_id, customer_id, status, ends_at, occurred_at)
+         VALUES (@id, @user_id, @customer_id, @status, @ends_at, @occurred_at)
+         ON CONFLICT (id) DO UPDATE SET customer_id = excluded.customer_id, status = excluded.status,
+           ends_at = excluded.ends_at, occurred_at = excluded.occurred_at
+         WHERE excluded.occurred_at >= subscriptions.occurred_at`,
+      )
+      .run(row);
+  }
+
+  getSubscription(id: string): SubscriptionRow | undefined {
+    return this.db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as SubscriptionRow | undefined;
+  }
+
+  /** Live ones first, then the most recent. */
+  listSubscriptions(userId: string): SubscriptionRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM subscriptions WHERE user_id = ?
+         ORDER BY status = 'canceled', occurred_at DESC`,
+      )
+      .all(userId) as SubscriptionRow[];
+  }
+
+  /** past_due keeps access while Paddle retries the card. */
+  hasPaidSubscription(userId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "SELECT 1 FROM subscriptions WHERE user_id = ? AND status IN ('active', 'trialing', 'past_due') LIMIT 1",
+        )
+        .get(userId) !== undefined
+    );
+  }
+
+  /** Rooms the person owns; with `olderThan`, only those made before that room. */
+  countOwnedRooms(userId: string, olderThan?: RoomRow): number {
+    const before = olderThan ?? { created_at: '\uffff', id: '' };
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM rooms
+         WHERE created_by = ? AND (created_at < ? OR (created_at = ? AND id < ?))`,
+      )
+      .get(userId, before.created_at, before.created_at, before.id) as { n: number };
+    return row.n;
   }
 
   // --- room links --------------------------------------------------------------

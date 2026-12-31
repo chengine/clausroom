@@ -34,6 +34,8 @@ import { artifactRoutes } from './routes/artifacts.js';
 import { approvalRoutes } from './routes/approvals.js';
 import { exportRoutes } from './routes/export.js';
 import { accountRoutes, signInRoutes } from './routes/accounts.js';
+import { billingRoutes, paddleRoutes } from './routes/billing.js';
+import { siteRoutes } from './site.js';
 import { securityHeaders } from './securityHeaders.js';
 
 /**
@@ -153,6 +155,8 @@ function main(): void {
     res.status(200).json({ ok: true });
   });
 
+  app.use('/api', paddleRoutes(store, config));
+
   // JSON body limit: 1 MB (413 too_large — mapped in the error handler).
   app.use(express.json({ limit: 1048576 }));
 
@@ -162,8 +166,9 @@ function main(): void {
   // Everything else under /api requires a session or bridge token.
   app.use('/api', authMiddleware(store, config.sessionTtlDays));
   app.use('/api', accountRoutes(store, hub, config));
+  app.use('/api', billingRoutes(store, config));
   app.use('/api', roomRoutes(store, config, hub));
-  app.use('/api', participantRoutes(store, hub));
+  app.use('/api', participantRoutes(store, hub, config));
   app.use('/api', myAgentRoutes(store, hub, config));
   app.use('/api', pauseRoutes(store, hub, config));
   app.use('/api', summaryRoutes(store, hub, config));
@@ -176,6 +181,17 @@ function main(): void {
   app.use('/api', (_req: Request, _res: Response, next: NextFunction) => {
     next(notFound('Unknown API route.'));
   });
+
+  if (config.site) {
+    app.use(
+      siteRoutes(config.site, {
+        freeRooms: config.freeRooms ?? 1,
+        freeStorage: config.roomStorageBytes,
+        paidStorage: config.maxRoomStorageBytes,
+        payments: config.paddle !== null,
+      }),
+    );
+  }
 
   // Static web UI with SPA fallback (or inline info page when not built).
   mountStatic(app, resolveWebDist(config.webDist));

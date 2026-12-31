@@ -20,6 +20,7 @@ import {
 } from '../db.js';
 import type { ServerConfig } from '../env.js';
 import type { WsHub } from '../ws.js';
+import { assertCanCreateRoom, maxStorageFor } from '../plans.js';
 import { h, parse } from './util.js';
 
 export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Router {
@@ -33,6 +34,7 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
         throw forbidden('Only human session tokens can create rooms.');
       }
       const body = parse(CreateRoomRequestSchema, req.body);
+      assertCanCreateRoom(store, config, auth.user);
       const now = nowIso();
       const room = {
         id: genId('room'),
@@ -100,9 +102,10 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
       // storage_bytes int > 0; explicit null clears) -> 422 on failure. Omitted
       // fields are left unchanged; an empty body {} is a valid no-op.
       const patch = parse(RoomSettingsPatchRequestSchema, req.body);
-      if ((patch.storage_bytes ?? 0) > config.maxRoomStorageBytes) {
+      const maxStorage = maxStorageFor(store, config, room);
+      if ((patch.storage_bytes ?? 0) > maxStorage) {
         throw validation(
-          `storage_bytes must be at most ${config.maxRoomStorageBytes}, the limit set by this server's operator.`,
+          `storage_bytes must be at most ${maxStorage}, the limit for this room.`,
         );
       }
       store.updateRoomSettings(room.id, patch);

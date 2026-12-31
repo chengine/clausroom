@@ -21,6 +21,7 @@ import {
 } from '../policy.js';
 import { createAndBroadcastMessage } from '../messageService.js';
 import type { WsHub } from '../ws.js';
+import { assertRoomOpen } from '../plans.js';
 import { h, parse } from './util.js';
 import type { ServerConfig } from '../env.js';
 
@@ -89,6 +90,8 @@ export function messageRoutes(
       if (participant.can_send !== 1) {
         throw new HttpError(403, 'forbidden', 'You do not have permission to send messages in this room.');
       }
+
+      assertRoomOpen(store, config, room);
 
       // Schema validation (sender/sender_id in the body is ignored: the schema
       // strips unknown keys and the sender is always derived from the token).

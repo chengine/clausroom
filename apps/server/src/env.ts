@@ -50,6 +50,16 @@ const EnvSchema = z.object({
   AGENT_ROOM_GITHUB_API_URL: z.string().url().default('https://api.github.com'),
   AGENT_ROOM_SIGNUPS: z.enum(['invited', 'open']).default('invited'),
   AGENT_ROOM_SIGNUP_EMAILS: z.string().default(''),
+  AGENT_ROOM_FREE_ROOMS: z.coerce.number().int().min(1).optional(),
+  AGENT_ROOM_SELLER_NAME: z.string().optional(),
+  AGENT_ROOM_SUPPORT_EMAIL: z.string().email().optional(),
+  AGENT_ROOM_PRICE: z.string().default('$15'),
+  PADDLE_API_KEY: z.string().optional(),
+  PADDLE_CLIENT_TOKEN: z.string().optional(),
+  PADDLE_PRICE_ID: z.string().optional(),
+  PADDLE_WEBHOOK_SECRET: z.string().optional(),
+  PADDLE_SANDBOX: z.enum(['true', 'false']).default('false'),
+  PADDLE_API_URL: z.string().url().optional(),
 });
 
 export interface GithubConfig {
@@ -57,6 +67,22 @@ export interface GithubConfig {
   clientSecret: string;
   url: string;
   apiUrl: string;
+}
+
+export interface PaddleConfig {
+  apiKey: string;
+  clientToken: string;
+  priceId: string;
+  webhookSecret: string;
+  sandbox: boolean;
+  apiUrl: string;
+}
+
+/** Fills in the public pricing, terms, privacy and refund pages. */
+export interface SiteConfig {
+  seller: string;
+  email: string;
+  price: string;
 }
 
 export interface ServerConfig {
@@ -85,6 +111,12 @@ export interface ServerConfig {
   signups: 'invited' | 'open';
   /** Lowercased addresses that may sign up without a room link. */
   signupEmails: ReadonlySet<string>;
+  /** Rooms a free account may own; null turns plan limits off. */
+  freeRooms: number | null;
+  /** Payments, or null when they are not configured. */
+  paddle: PaddleConfig | null;
+  /** Public pages, or null when this server is not a product. */
+  site: SiteConfig | null;
 }
 
 function parseTrustProxy(value: string): string | number | false {
@@ -115,6 +147,21 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServerConfig {
   if (clientId && !publicBaseUrl) {
     throw new Error('GitHub sign-in needs AGENT_ROOM_PUBLIC_BASE_URL.');
   }
+  const { PADDLE_API_KEY, PADDLE_CLIENT_TOKEN, PADDLE_PRICE_ID, PADDLE_WEBHOOK_SECRET } = e;
+  const paddleValues = [PADDLE_API_KEY, PADDLE_CLIENT_TOKEN, PADDLE_PRICE_ID, PADDLE_WEBHOOK_SECRET];
+  if (paddleValues.some(Boolean) && !paddleValues.every(Boolean)) {
+    throw new Error('Set all of PADDLE_API_KEY, _CLIENT_TOKEN, _PRICE_ID and _WEBHOOK_SECRET, or none.');
+  }
+  const site =
+    e.AGENT_ROOM_SELLER_NAME && e.AGENT_ROOM_SUPPORT_EMAIL
+      ? { seller: e.AGENT_ROOM_SELLER_NAME, email: e.AGENT_ROOM_SUPPORT_EMAIL, price: e.AGENT_ROOM_PRICE }
+      : null;
+  if (PADDLE_API_KEY && !(publicBaseUrl && site && e.AGENT_ROOM_FREE_ROOMS)) {
+    throw new Error(
+      'Payments need AGENT_ROOM_PUBLIC_BASE_URL, _FREE_ROOMS, _SELLER_NAME and _SUPPORT_EMAIL.',
+    );
+  }
+  const sandbox = e.PADDLE_SANDBOX === 'true';
   const retention = e.AGENT_ROOM_ARTIFACT_RETENTION_DAYS;
   return {
     host: e.AGENT_ROOM_HOST,
@@ -149,5 +196,19 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServerConfig {
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
     ),
+    freeRooms: e.AGENT_ROOM_FREE_ROOMS ?? null,
+    site,
+    paddle:
+      PADDLE_API_KEY && PADDLE_CLIENT_TOKEN && PADDLE_PRICE_ID && PADDLE_WEBHOOK_SECRET
+        ? {
+            apiKey: PADDLE_API_KEY,
+            clientToken: PADDLE_CLIENT_TOKEN,
+            priceId: PADDLE_PRICE_ID,
+            webhookSecret: PADDLE_WEBHOOK_SECRET,
+            sandbox,
+            apiUrl:
+              e.PADDLE_API_URL ?? (sandbox ? 'https://sandbox-api.paddle.com' : 'https://api.paddle.com'),
+          }
+        : null,
   };
 }

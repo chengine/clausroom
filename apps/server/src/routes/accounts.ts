@@ -37,6 +37,8 @@ import {
 import type { GithubConfig, ServerConfig } from '../env.js';
 import { conflict, forbidden, notFound } from '../errors.js';
 import type { WsHub } from '../ws.js';
+import { assertRoomHasSpace } from '../plans.js';
+import { cancelSubscriptions } from './billing.js';
 import { h, parse } from './util.js';
 
 const FLOW_COOKIE = 'clausroom_signin';
@@ -179,7 +181,7 @@ export function signInRoutes(store: Store, config: ServerConfig): Router {
   const { github, publicBaseUrl } = config;
 
   router.get('/auth/config', (_req, res) => {
-    res.status(200).json({ github: github !== null, signups: config.signups });
+    res.status(200).json({ github: github !== null, signups: config.signups, site: config.site !== null });
   });
 
   if (!github || !publicBaseUrl) return router;
@@ -310,6 +312,7 @@ export function accountRoutes(store: Store, hub: WsHub, config: ServerConfig): R
       if (user.is_admin === 1) {
         throw conflict('The server admin account cannot be deleted here.');
       }
+      await cancelSubscriptions(store, config, user.id);
       const now = nowIso();
       const rooms = store.listRoomsForUser(user.id);
       const owned = rooms.filter((r) => r.role === 'owner').map((r) => r.room.id);
@@ -395,6 +398,7 @@ export function accountRoutes(store: Store, hub: WsHub, config: ServerConfig): R
         throw notFound('This invite link is no longer valid. Ask the room owner for a new one.');
       }
       if (!store.getParticipant(room.id, user.id)) {
+        assertRoomHasSpace(store, config, room);
         const participant = {
           room_id: room.id,
           user_id: user.id,

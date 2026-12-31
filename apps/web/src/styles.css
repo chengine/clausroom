@@ -567,6 +567,18 @@ select.input {
   text-wrap: balance;
 }
 
+.login-links {
+  display: flex;
+  gap: 20px;
+  margin-top: var(--s2);
+  font-size: 14px;
+}
+
+.login-links a {
+  color: inherit;
+  text-underline-offset: 3px;
+}
+
 .boot-screen,
 .room-error {
   min-height: 100%;
@@ -718,6 +730,24 @@ select.input {
 
 .create-room__row .btn {
   min-height: 44px;
+}
+
+.plan-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
+
+.plan-panel__title {
+  margin: 0;
+  font-size: 17px;
+}
+
+.plan-panel__detail {
+  margin: 0;
+  color: var(--text-dim);
 }
 
 .empty-state {

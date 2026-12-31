@@ -17,20 +17,28 @@ services:
       sizeGB: 10
     envVars:
       - key: AGENT_ROOM_PORT
-        value: 10000
+        value: "10000"
       # Render's proxies; checked after the first deploy (docs/HOSTING.md).
       - key: AGENT_ROOM_TRUST_PROXY
-        value: 3
+        value: "3"
       # What one room may store. The disk is shared by every room.
       - key: AGENT_ROOM_ROOM_STORAGE_BYTES
-        value: 104857600
+        value: "104857600"
       - key: AGENT_ROOM_MAX_ROOM_STORAGE_BYTES
-        value: 1073741824
+        value: "1073741824"
       - key: AGENT_ROOM_MAX_UPLOAD_BYTES
-        value: 26214400
+        value: "26214400"
       - key: AGENT_ROOM_SIGNUPS
         value: invited
+      - key: AGENT_ROOM_FREE_ROOMS
+        value: "1"
+      - key: AGENT_ROOM_PRICE
+        value: $15
       - key: AGENT_ROOM_PUBLIC_BASE_URL
+        sync: false
+      - key: AGENT_ROOM_SELLER_NAME
+        sync: false
+      - key: AGENT_ROOM_SUPPORT_EMAIL
         sync: false
       - key: AGENT_ROOM_SIGNUP_EMAILS
         sync: false
@@ -46,3 +54,14 @@ services:
         sync: false
       - key: BACKUP_SECRET_ACCESS_KEY
         sync: false
+      # Leave these empty until Paddle has approved the site.
+      - key: PADDLE_API_KEY
+        sync: false
+      - key: PADDLE_CLIENT_TOKEN
+        sync: false
+      - key: PADDLE_PRICE_ID
+        sync: false
+      - key: PADDLE_WEBHOOK_SECRET
+        sync: false
+      - key: PADDLE_SANDBOX
+        value: "false"

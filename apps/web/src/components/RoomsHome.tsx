@@ -3,6 +3,7 @@ import type { Room, User } from '@clausroom/protocol';
 import * as api from '../api.js';
 import { fmtDate } from '../format.js';
 import { ArrowLeftIcon, PlusIcon } from './icons.js';
+import { PlanPanel } from './PlanPanel.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import { Wordmark } from './Wordmark.js';
 
@@ -41,7 +42,7 @@ export function RoomsHome({ token, me, onEnterRoom, onLogout, onUnauthorized }: 
   async function removeAccount() {
     if (
       !window.confirm(
-        'Delete your account? Rooms you own are deleted for everyone in them. Messages you posted in other rooms stay, without your name. This cannot be undone.',
+        'Delete your account? Rooms you own are deleted for everyone in them. Messages you posted in other rooms stay, without your name. Any subscription is cancelled right away. This cannot be undone.',
       )
     ) {
       return;
@@ -150,6 +151,8 @@ export function RoomsHome({ token, me, onEnterRoom, onLogout, onUnauthorized }: 
           </div>
           {createError && <div className="form-error" role="alert">{createError}</div>}
         </form>
+
+        <PlanPanel token={token} />
 
         {!me.is_admin && (
           <button type="button" className="link-btn" onClick={() => void removeAccount()}>

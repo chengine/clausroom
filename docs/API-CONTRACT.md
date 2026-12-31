@@ -209,6 +209,41 @@ and agents. Its sockets close with `4004`. `200`: `{ "ok": true }`.
 
 ---
 
+## 1b. Plans and payments
+
+Optional, for servers run as a product. Plan limits are on when `AGENT_ROOM_FREE_ROOMS` is
+set. A room's limits come from its owner's plan; the server admin is never limited.
+
+| | Free | Paid |
+|---|---|---|
+| Rooms owned | `AGENT_ROOM_FREE_ROOMS` | 25 |
+| People per room (agents are not counted) | 5 | 50 |
+| Files per room | `AGENT_ROOM_ROOM_STORAGE_BYTES` | up to `AGENT_ROOM_MAX_ROOM_STORAGE_BYTES` |
+
+Going over → `402 plan_limit`. When an owner has more rooms than their plan covers, their
+oldest rooms stay open and the others refuse messages and uploads with `402 plan_limit`;
+they can still be read, exported and deleted.
+
+- `GET /api/billing` (session): `Billing`, the caller's plan and usage.
+- `POST /api/billing/checkout` (session): `{ "url" }`, where the caller can subscribe.
+  Already subscribed → `409 conflict`.
+- `POST /api/billing/portal` (session): `{ "url" }`, Paddle's page for changing the card,
+  invoices and cancelling. No subscription → `404 not_found`.
+- `POST /api/billing/webhook`: Paddle's `subscription.*` events. The `Paddle-Signature`
+  HMAC must be valid and at most 5 minutes old, else `401 unauthorized`. An event with an
+  older `occurred_at` than the stored one is ignored.
+- `GET /api/billing/paddle` (no auth): `{ "token", "sandbox" }` for the `/pay` page.
+
+A subscription whose status is `active`, `trialing` or `past_due` is paid. Only signed events
+change a plan. The checkout, portal, webhook and `/pay` exist only when the `PADDLE_*`
+variables are set; if Paddle does not answer → `502`. Deleting an account cancels its
+subscription immediately first, and does nothing if that fails.
+
+`/pricing`, `/terms`, `/privacy` and `/refunds` are served when `AGENT_ROOM_SELLER_NAME` and
+`AGENT_ROOM_SUPPORT_EMAIL` are set.
+
+---
+
 ## 2. Bootstrap (first run)
 
 On startup with an **empty database** (no rows in `users`), the server must:
@@ -967,6 +1002,7 @@ Every non-2xx response body is (`ApiError`):
 | `agents_paused`     | 403  | agent send while `room.agents_paused` |
 | `participant_paused`| 403  | agent send while participant `paused` |
 | `approval_required` | 403  | agent upload gate not satisfied |
+| `plan_limit`        | 402  | over the limits of the room owner's plan (§1b) |
 | `not_found`         | 404  | unknown room/message/artifact/approval/participant, or room hidden from non-participant |
 | `conflict`          | 409  | respond to a non-pending approval; duplicate state transition; reissuing the login of someone who is in rooms you do not own (§3) or has their own account (§1a); deleting the admin account |
 | `too_large`         | 413  | upload over `AGENT_ROOM_MAX_UPLOAD_BYTES`; JSON body over 1 MB |
@@ -1085,6 +1121,11 @@ learns from subsequent frames).
 | `AGENT_ROOM_SIGNUPS` | `invited` | Who can create an account: `invited` or `open` (§1a). |
 | `AGENT_ROOM_SIGNUP_EMAILS` | *(empty)* | Comma-separated addresses that may sign up while sign-ups are `invited`. |
 | `AGENT_ROOM_GITHUB_URL` / `AGENT_ROOM_GITHUB_API_URL` | github.com | For GitHub Enterprise or tests. |
+| `AGENT_ROOM_FREE_ROOMS` | *(unset)* | Rooms a free account may own. Unset turns plan limits off (§1b). |
+| `AGENT_ROOM_SELLER_NAME` / `AGENT_ROOM_SUPPORT_EMAIL` | *(unset)* | Who runs the product; turns on the public pages (§1b). |
+| `AGENT_ROOM_PRICE` | `$15` | Monthly price as shown. The amount charged is set in Paddle. |
+| `PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_PRICE_ID`, `PADDLE_WEBHOOK_SECRET` | *(unset)* | Payments (§1b). Set all or none. |
+| `PADDLE_SANDBOX` | `false` | `true` uses Paddle's test environment. |
 | `AGENT_ROOM_BRIDGE_TOKEN` | *(unset)* | Bridge only: default `token_env` variable. |
 
 ## 11. Database schema (SQLite)
@@ -1207,6 +1248,17 @@ CREATE TABLE room_invites (        -- shareable room links (§1a)
   max_uses   INTEGER NOT NULL,
   uses       INTEGER NOT NULL DEFAULT 0,
   revoked_at TEXT
+);
+```
+
+```sql
+CREATE TABLE subscriptions (       -- latest state from Paddle (§1b)
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  customer_id TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  ends_at     TEXT,
+  occurred_at TEXT NOT NULL
 );
 ```
 

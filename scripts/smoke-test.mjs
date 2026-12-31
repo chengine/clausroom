@@ -12,7 +12,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
@@ -2461,6 +2461,137 @@ async function main() {
         assertEq((await signIn('ann')).s.startsWith('arst_'), true, 'can sign up again');
       } finally {
         gh.close();
+      }
+    });
+
+    await step('billing', async () => {
+      const calls = [];
+      let paddleUp = true;
+      const paddle = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (d) => (raw += d));
+        req.on('end', () => {
+          calls.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(raw) });
+          res.statusCode = paddleUp ? 200 : 500;
+          res.end(
+            JSON.stringify({ data: { id: 'txn_1', urls: { general: { overview: 'https://portal.example.com/x' } } } }),
+          );
+        });
+      });
+      await new Promise((r) => paddle.listen(0, '127.0.0.1', r));
+      const dir = path.join(tmpRoot, 'billing-server');
+      const srv = await spawnServerProc(
+        {
+          AGENT_ROOM_DB: path.join(dir, 'db.sqlite'),
+          AGENT_ROOM_ARTIFACT_DIR: path.join(dir, 'artifacts'),
+          AGENT_ROOM_PUBLIC_BASE_URL: 'https://rooms.example.com',
+          AGENT_ROOM_FREE_ROOMS: '1',
+          AGENT_ROOM_SELLER_NAME: 'Smith & <Co>',
+          AGENT_ROOM_SUPPORT_EMAIL: 'help@example.com',
+          PADDLE_API_KEY: 'key',
+          PADDLE_CLIENT_TOKEN: 'test_token',
+          PADDLE_PRICE_ID: 'pri_1',
+          PADDLE_WEBHOOK_SECRET: 'whsec',
+          PADDLE_SANDBOX: 'true',
+          PADDLE_API_URL: `http://127.0.0.1:${paddle.address().port}`,
+        },
+        'billing-server',
+      );
+      extraProcs.push(srv.proc);
+      try {
+        const base = `http://127.0.0.1:${srv.port}`;
+        const call = (method, apiPath, token, json) => api(method, apiPath, { base, token, json });
+        const login = async (invite) =>
+          expectStatus(await call('POST', '/api/auth/login', undefined, { invite_token: invite }), 200, 'login')
+            .data.session_token;
+        const host = await login(srv.invite);
+        const hostRoom = expectStatus(await call('POST', '/api/rooms', host, { name: 'Host' }), 201, 'host room').data.room.id;
+        const join = (roomId, token, name) =>
+          call('POST', `/api/rooms/${roomId}/participants`, token, { display_name: name, kind: 'human', role: 'human' });
+        const ann = await login(expectStatus(await join(hostRoom, host, 'Ann'), 201, 'add ann').data.invite_token);
+        const annId = (await call('GET', '/api/me', ann)).data.user.id;
+        const newRoom = (name) => call('POST', '/api/rooms', ann, { name });
+        const say = (roomId) =>
+          call('POST', `/api/rooms/${roomId}/messages`, ann, { message_type: 'human_message', body_markdown: 'hi' });
+        const plan = async () => expectStatus(await call('GET', '/api/billing', ann), 200, 'billing').data;
+
+        const first = expectStatus(await newRoom('One'), 201, 'free room').data.room.id;
+        expectError(await newRoom('Two'), 402, 'plan_limit', 'second free room');
+        for (let i = 0; i < 4; i += 1) expectStatus(await join(first, ann, `P${i}`), 201, 'free guest');
+        expectError(await join(first, ann, 'P5'), 402, 'plan_limit', 'sixth person');
+        expectError(
+          await call('PATCH', `/api/rooms/${first}/settings`, ann, { storage_bytes: 2 ** 31 }),
+          422,
+          'validation',
+          'more storage on the free plan',
+        );
+        assertEq((await plan()).plan, 'free', 'starts free');
+
+        const checkout = expectStatus(await call('POST', '/api/billing/checkout', ann, {}), 200, 'checkout');
+        assertEq(checkout.data.url, 'https://rooms.example.com/pay?_ptxn=txn_1', 'checkout address');
+        assertEq(calls[0].auth, 'Bearer key', 'Paddle key');
+        assertEq(calls[0].body.custom_data.user_id, annId, 'transaction names the account');
+
+        const event = async (status, occurredAt, { secret = 'whsec', age = 0, change = null, user = annId } = {}) => {
+          const body = JSON.stringify({
+            event_type: 'subscription.updated',
+            occurred_at: occurredAt,
+            data: { id: 'sub_1', customer_id: 'ctm_1', status, custom_data: { user_id: user }, scheduled_change: change },
+          });
+          const ts = Math.floor(Date.now() / 1000) - age;
+          const h1 = createHmac('sha256', secret).update(`${ts}:${body}`).digest('hex');
+          const res = await fetch(`${base}/api/billing/webhook`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'paddle-signature': `ts=${ts};h1=${h1}` },
+            body,
+          });
+          return res.status;
+        };
+        assertEq(await event('active', '2026-01-02T00:00:00Z', { secret: 'guess' }), 401, 'forged event');
+        assertEq(await event('active', '2026-01-02T00:00:00Z', { age: 3600 }), 401, 'old signature');
+        assertEq(await event('active', '2026-01-02T00:00:00Z', { user: 'user_nobody' }), 200, 'unknown account');
+        assertEq((await plan()).plan, 'free', 'still free');
+        assertEq(await event('active', '2026-01-02T00:00:00.500000Z'), 200, 'real event');
+        assertEq((await plan()).plan, 'paid', 'paid');
+        assertEq(await event('canceled', '2026-01-01T00:00:00Z'), 200, 'late event');
+        assertEq((await plan()).plan, 'paid', 'a late event changes nothing');
+        expectError(await call('POST', '/api/billing/checkout', ann, {}), 409, 'conflict', 'subscribing twice');
+        const second = expectStatus(await newRoom('Two'), 201, 'second room').data.room.id;
+        expectStatus(await join(first, ann, 'P5'), 201, 'sixth person when paid');
+        assertEq(
+          (await call('POST', '/api/billing/portal', ann, {})).data.url,
+          'https://portal.example.com/x',
+          'portal',
+        );
+        assertEq(calls.at(-1).url, '/customers/ctm_1/portal-sessions', 'portal for this customer');
+        await event('active', '2026-01-03T00:00:00Z', {
+          change: { action: 'cancel', effective_at: '2026-02-01T00:00:00Z' },
+        });
+        assertEq((await plan()).ends_at, '2026-02-01T00:00:00Z', 'scheduled end');
+
+        await event('canceled', '2026-02-01T00:00:00Z');
+        expectStatus(await say(first), 201, 'oldest room stays open');
+        expectError(await say(second), 402, 'plan_limit', 'extra room is read-only');
+        expectStatus(await call('GET', `/api/rooms/${second}/messages`, ann), 200, 'and readable');
+
+        // Deleting the account stops the billing first, or does nothing at all.
+        await event('active', '2026-02-02T00:00:00Z');
+        paddleUp = false;
+        assertEq((await call('DELETE', '/api/me', ann)).status, 502, 'Paddle down');
+        expectStatus(await call('GET', '/api/me', ann), 200, 'account kept');
+        paddleUp = true;
+        expectStatus(await call('DELETE', '/api/me', ann), 200, 'delete account');
+        assertEq(calls.at(-1).url, '/subscriptions/sub_1/cancel', 'subscription cancelled');
+
+        for (const name of ['pricing', 'terms', 'privacy', 'refunds', 'pay']) {
+          const res = await fetch(`${base}/${name}`);
+          const html = await res.text();
+          assert(html.includes('Smith &amp; &lt;Co&gt;'), `${name} names the seller, escaped`);
+          const paddleAllowed = res.headers.get('content-security-policy').includes('cdn.paddle.com');
+          assertEq(paddleAllowed, name === 'pay', `${name} policy`);
+        }
+      } finally {
+        paddle.close();
       }
     });
   } catch (err) {

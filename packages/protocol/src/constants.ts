@@ -57,6 +57,7 @@ export const ERROR_CODES = [
   'too_large',
   'quota_exceeded',
   'conflict',
+  'plan_limit',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 

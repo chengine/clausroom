@@ -333,6 +333,18 @@ export const MyAgentResponseSchema = z.object({
 });
 export type MyAgentResponse = z.infer<typeof MyAgentResponseSchema>;
 
+/** GET /api/billing: the caller's plan. `status` and `ends_at` describe a live subscription. */
+export const BillingSchema = z.object({
+  plan: z.enum(['free', 'paid', 'unlimited']),
+  rooms_used: z.number().int(),
+  rooms_limit: z.number().int().nullable(),
+  payments: z.boolean(),
+  price: z.string().nullable(),
+  status: z.string().nullable(),
+  ends_at: z.string().nullable(),
+});
+export type Billing = z.infer<typeof BillingSchema>;
+
 /**
  * Bridge join blob — base64url(JSON), no padding — carried by the
  * `clausroom-bridge join <blob>` command and embedded in

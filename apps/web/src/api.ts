@@ -7,6 +7,7 @@ import {
   ApiErrorSchema,
   ApprovalSchema,
   ArtifactSchema,
+  BillingSchema,
   MessageSchema,
   MyAgentResponseSchema,
   ParticipantSchema,
@@ -17,6 +18,7 @@ import {
   type Approval,
   type ApprovalStatus,
   type Artifact,
+  type Billing,
   type Message,
   type MyAgentResponse,
   type Participant,
@@ -174,11 +176,26 @@ export async function login(inviteToken: string): Promise<LoginResponse> {
 export interface AuthConfig {
   /** True when the server offers GitHub sign-in. */
   github: boolean;
+  /** The server has public pricing and terms pages. */
+  site: boolean;
 }
 
 export async function authConfig(): Promise<AuthConfig> {
   const data = asRecord(await request('/api/auth/config'), 'auth config');
-  return { github: data.github === true };
+  return { github: data.github === true, site: data.site === true };
+}
+
+export async function getBilling(token: string): Promise<Billing> {
+  return BillingSchema.parse(await request('/api/billing', { token }));
+}
+
+/** Leave for the checkout, or for the page where a subscription is managed. */
+export async function openBilling(token: string, page: 'checkout' | 'portal'): Promise<void> {
+  const data = asRecord(
+    await request(`/api/billing/${page}`, { method: 'POST', token, body: {} }),
+    'billing',
+  );
+  window.location.assign(String(data.url));
 }
 
 /** Leave for GitHub. The room link, if any, is handed back after sign-in. */

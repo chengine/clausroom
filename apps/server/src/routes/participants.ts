@@ -16,10 +16,12 @@ import {
 import { conflict, forbidden, notFound, validation } from '../errors.js';
 import { getAuth, getRoomCtx, roomGuard } from '../auth.js';
 import { nowIso, toParticipant, type Store, type TokenRow } from '../db.js';
+import type { ServerConfig } from '../env.js';
+import { assertRoomHasSpace } from '../plans.js';
 import type { WsHub } from '../ws.js';
 import { h, parse } from './util.js';
 
-export function participantRoutes(store: Store, hub: WsHub): Router {
+export function participantRoutes(store: Store, hub: WsHub, config: ServerConfig): Router {
   const router = Router();
 
   router.post(
@@ -43,6 +45,8 @@ export function participantRoutes(store: Store, hub: WsHub): Router {
         }
         ownerUserId = candidate;
       }
+
+      if (body.kind === 'human') assertRoomHasSpace(store, config, room);
 
       const now = nowIso();
       const newUser = {
