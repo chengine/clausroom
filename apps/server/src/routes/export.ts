@@ -4,12 +4,13 @@
  * `### <sender display_name> (<kind>) — <created_at> — <message_type>`
  * followed by the body and a bulleted list of attached artifacts.
  */
-import { once } from 'node:events';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { setImmediate } from 'node:timers/promises';
 import { Router } from 'express';
 import type { Message } from '@clausroom/protocol';
 import { getRoomCtx, roomGuard } from '../auth.js';
-import { toMessage, type MessageJoinedRow, type Store } from '../db.js';
+import { toMessage, type MessageJoinedRow, type RoomRow, type Store } from '../db.js';
 import { h } from './util.js';
 
 const PAGE = 200;
@@ -33,6 +34,22 @@ function render(store: Store, roomId: string, message: Message): string {
   return lines.join('\n') + '\n';
 }
 
+/**
+ * Page by page, giving other requests a turn in between: a long room must not
+ * stall everyone else, nor sit in memory whole.
+ */
+async function* transcript(store: Store, room: RoomRow): AsyncGenerator<string> {
+  yield `# ${room.name}\n`;
+  let cursor: MessageJoinedRow | null = null;
+  for (;;) {
+    const rows: MessageJoinedRow[] = store.listMessages(room.id, cursor, PAGE);
+    if (rows.length > 0) yield rows.map((row) => '\n' + render(store, room.id, toMessage(row))).join('');
+    if (rows.length < PAGE) return;
+    cursor = rows.at(-1) ?? null;
+    await setImmediate();
+  }
+}
+
 export function exportRoutes(store: Store): Router {
   const router = Router();
 
@@ -44,23 +61,10 @@ export function exportRoutes(store: Store): Router {
       res.status(200);
       res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${room.id}-transcript.md"`);
-      res.write(`# ${room.name}\n`);
-
-      // Page by page, giving other requests a turn in between: a long room must
-      // not stall everyone else, nor sit in memory whole.
-      let cursor: MessageJoinedRow | null = null;
-      for (;;) {
-        const rows: MessageJoinedRow[] = store.listMessages(room.id, cursor, PAGE);
-        const chunk = rows.map((row) => '\n' + render(store, room.id, toMessage(row))).join('');
-        const flushed = chunk === '' || res.write(chunk);
-        cursor = rows.at(-1) ?? null;
-        if (rows.length < PAGE) break;
-        // 'close' too, so a reader who leaves does not keep us waiting.
-        if (flushed) await setImmediate();
-        else await Promise.race([once(res, 'drain'), once(res, 'close')]);
-        if (res.destroyed) return;
-      }
-      res.end();
+      // pipeline waits for slow readers and stops when one leaves.
+      await pipeline(Readable.from(transcript(store, room)), res).catch((err: unknown) => {
+        if (!res.destroyed) throw err;
+      });
     }),
   );
 
