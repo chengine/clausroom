@@ -599,12 +599,15 @@ followed by the body and a bulleted list of attached artifacts (`filename`, `siz
 
 ## 4. Messages
 
-### GET /api/rooms/:id/messages?after=\<message_id\>&limit=\<n\>
+### GET /api/rooms/:id/messages?after=\<message_id\>&before=\<message_id\>&latest=true&limit=\<n\>
 
 Auth: any participant. `after` (optional): return only messages strictly newer than
 that message (exclusive cursor; unknown id in this room → `404 not_found`).
+`before` (optional): the page that ends just before that message. `latest=true`: the newest
+page. At most one of the three (else `422 validation`); with none, the page starts at the
+beginning of the room.
 `limit` (optional): default 200, max 500 (`limit > 500` or non-numeric → `422 validation`).
-Ordering: ascending by `(created_at, id)` — this composite order is the room's total
+Ordering, whichever page is asked for: ascending by `(created_at, id)` — this composite order is the room's total
 order and is also the cursor comparison for `after`. The server must generate
 message `created_at` values that are strictly increasing in acceptance order
 (bumping by 1 ms on same-millisecond collisions), so a later-accepted message can

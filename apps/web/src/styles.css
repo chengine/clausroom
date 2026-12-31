@@ -862,8 +862,16 @@ select.input {
   gap: 22px;
   /* A centred column that still scrolls from the edge of the window. */
   padding: var(--s3) max(var(--s3), calc((100% - 900px) / 2));
+  overflow-anchor: none; /* RoomView keeps the place itself */
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
+}
+
+.timeline__older {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 13px;
+  text-align: center;
 }
 
 .timeline__approval {

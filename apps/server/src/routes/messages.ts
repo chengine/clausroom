@@ -1,5 +1,6 @@
 /**
- * GET  /api/rooms/:id/messages — ascending (created_at, id) page with `after` cursor.
+ * GET  /api/rooms/:id/messages — ascending (created_at, id) page: from the start,
+ *      `after` or `before` a message, or the `latest` ones.
  * POST /api/rooms/:id/messages — post a message; sender derived from the token.
  *
  * Enforcement order (docs/API-CONTRACT.md §4): schema validation ->
@@ -26,13 +27,19 @@ import type { ServerConfig } from '../env.js';
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
 
-const ListQuerySchema = z.object({
-  after: z.string().min(1).optional(),
-  limit: z
-    .string()
-    .regex(/^\d+$/, 'limit must be a non-negative integer')
-    .optional(),
-});
+const ListQuerySchema = z
+  .object({
+    after: z.string().min(1).optional(),
+    before: z.string().min(1).optional(),
+    latest: z.literal('true').optional(),
+    limit: z
+      .string()
+      .regex(/^\d+$/, 'limit must be a non-negative integer')
+      .optional(),
+  })
+  .refine((q) => [q.after, q.before, q.latest].filter(Boolean).length <= 1, {
+    message: 'Use only one of after, before and latest.',
+  });
 
 export function messageRoutes(
   store: Store,
@@ -57,14 +64,18 @@ export function messageRoutes(
         }
       }
 
-      let after: { created_at: string; id: string } | null = null;
-      if (query.after !== undefined) {
-        const cursor = store.getMessageInRoom(room.id, query.after);
-        if (!cursor) throw notFound('Unknown `after` message id in this room.');
-        after = { created_at: cursor.created_at, id: cursor.id };
+      const cursorId = query.after ?? query.before;
+      const cursor = cursorId === undefined ? null : store.getMessageInRoom(room.id, cursorId);
+      if (cursor === undefined) {
+        throw notFound(
+          `Unknown \`${query.after ? 'after' : 'before'}\` message id in this room.`,
+        );
       }
 
-      const rows = store.listMessages(room.id, after, limit);
+      const rows =
+        query.before || query.latest
+          ? store.listMessagesBefore(room.id, cursor, limit)
+          : store.listMessages(room.id, cursor, limit);
       res.status(200).json({ messages: rows.map(toMessage) });
     }),
   );

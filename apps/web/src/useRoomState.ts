@@ -27,6 +27,9 @@ import { RoomSocket, type ConnectionState } from './ws.js';
  */
 export const CONTINUE_MESSAGE_BODY = 'Continue — granted more agent turns.';
 
+/** Messages per page of history. */
+const PAGE = 200;
+
 export interface RoomState {
   loading: boolean;
   loadError: string | null;
@@ -39,7 +42,9 @@ export interface RoomState {
   onlineUserIds: string[];
   /** Users (agents, in practice) currently reporting 'working' activity. */
   workingUserIds: string[];
+  /** The newest messages; `hasOlder` says whether the room goes further back. */
   messages: Message[];
+  hasOlder: boolean;
   approvals: Approval[];
   artifacts: Record<string, Artifact>;
   conn: ConnectionState;
@@ -56,6 +61,7 @@ const initialState: RoomState = {
   onlineUserIds: [],
   workingUserIds: [],
   messages: [],
+  hasOlder: false,
   approvals: [],
   artifacts: {},
   conn: 'connecting',
@@ -84,6 +90,7 @@ type Action =
   | { type: 'activity'; userId: string; state: ActivityState }
   | { type: 'activity_reset' }
   | { type: 'messages_add'; messages: Message[] }
+  | { type: 'has_older'; hasOlder: boolean }
   | { type: 'approvals_set'; approvals: Approval[] }
   | { type: 'approvals_merge'; approvals: Approval[] }
   | { type: 'approval_upsert'; approval: Approval }
@@ -150,6 +157,8 @@ function reducer(state: RoomState, action: Action): RoomState {
       if (!changed) return state;
       return { ...state, messages: [...byId.values()].sort(cmpByCreated) };
     }
+    case 'has_older':
+      return { ...state, hasOlder: action.hasOlder };
     case 'approvals_set':
       return { ...state, approvals: [...action.approvals].sort(cmpByCreated) };
     case 'approvals_merge': {
@@ -200,6 +209,7 @@ export interface RoomActions {
   deleteRoom: () => Promise<void>;
   /** Self-service: create/reconnect the caller's own agent, minting its bridge token. */
   provisionMyAgent: (agentName?: string) => Promise<MyAgentResponse>;
+  loadOlder: () => Promise<void>;
   exportTranscript: () => Promise<void>;
   downloadArtifact: (artifact: Artifact) => Promise<void>;
 }
@@ -259,12 +269,26 @@ export function useRoomState(
     [token, roomId],
   );
 
-  /** Page through GET /messages from `after` (null = from the beginning). */
+  /** The newest page, or the page before `before`. */
+  const loadPage = useCallback(
+    async (before: string | null) => {
+      const batch = await guard(
+        api.getMessages(token, roomId, before ? { before } : { latest: 'true' }, PAGE),
+      );
+      noteMessages(batch);
+      fetchMissingArtifacts(batch);
+      dispatch({ type: 'has_older', hasOlder: batch.length === PAGE });
+    },
+    [guard, token, roomId, noteMessages, fetchMissingArtifacts],
+  );
+
+  /** Everything newer than the last message we have. */
   const catchUp = useCallback(
     async (after: string | null) => {
+      if (after === null) return loadPage(null);
       let cursor = after;
       for (;;) {
-        const batch = await api.getMessages(token, roomId, cursor ?? undefined, 500);
+        const batch = await api.getMessages(token, roomId, { after: cursor }, 500);
         if (batch.length > 0) {
           noteMessages(batch);
           fetchMissingArtifacts(batch);
@@ -273,8 +297,11 @@ export function useRoomState(
         if (batch.length < 500) return;
       }
     },
-    [token, roomId, noteMessages, fetchMissingArtifacts],
+    [token, roomId, loadPage, noteMessages, fetchMissingArtifacts],
   );
+
+  const oldestId = state.messages[0]?.id ?? null;
+  const loadOlder = useCallback(() => loadPage(oldestId), [loadPage, oldestId]);
 
   const handleFrame = useCallback(
     (frame: WsServerFrame) => {
@@ -524,6 +551,7 @@ export function useRoomState(
       revokeRoomInvites,
       deleteRoom,
       provisionMyAgent,
+      loadOlder,
       exportTranscript,
       downloadArtifact,
     },

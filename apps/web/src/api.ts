@@ -324,15 +324,12 @@ export async function patchRoomSettings(
 export async function getMessages(
   token: string,
   roomId: string,
-  after?: string,
-  limit?: number,
+  page: { after: string } | { before: string } | { latest: 'true' },
+  limit: number,
 ): Promise<Message[]> {
-  const params = new URLSearchParams();
-  if (after) params.set('after', after);
-  if (limit !== undefined) params.set('limit', String(limit));
-  const qs = params.toString();
+  const qs = new URLSearchParams({ ...page, limit: String(limit) }).toString();
   const data = asRecord(
-    await request(`/api/rooms/${roomId}/messages${qs ? `?${qs}` : ''}`, { token }),
+    await request(`/api/rooms/${roomId}/messages?${qs}`, { token }),
     'messages',
   );
   return MessagesArraySchema.parse(data.messages);

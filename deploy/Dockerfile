@@ -6,12 +6,8 @@
 # Bridges run on each human's machine, never in this container.
 
 # ---------- build stage ----------
-FROM node:22-bookworm-slim AS build
-
-# Toolchain for better-sqlite3's native module.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 make g++ \
- && rm -rf /var/lib/apt/lists/*
+# The full image has the toolchain better-sqlite3 needs when no prebuilt binary fits.
+FROM node:22-bookworm AS build
 
 WORKDIR /app
 
@@ -32,13 +28,18 @@ RUN npm run build
 RUN npm prune --omit=dev
 
 # ---------- runtime stage ----------
+FROM litestream/litestream:0.5.21 AS litestream
+FROM rclone/rclone:1.76.1 AS rclone
+
 FROM node:22-bookworm-slim
 
-# curl for the healthcheck; non-root user; /data volume for DB + artifacts.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends curl \
- && rm -rf /var/lib/apt/lists/* \
- && useradd --system --uid 10001 --create-home clausroom \
+# Backup tools (used only when BACKUP_BUCKET is set) and the certificates they need.
+COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
+COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
+COPY --from=rclone /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+
+# Non-root user; /data volume for DB + artifacts.
+RUN useradd --system --uid 10001 --create-home clausroom \
  && mkdir -p /data \
  && chown clausroom:clausroom /data
 
@@ -61,11 +62,17 @@ COPY --from=build /app/apps/server/package.json ./apps/server/package.json
 COPY --from=build /app/apps/server/dist ./apps/server/dist
 COPY --from=build /app/apps/web/dist ./apps/web/dist
 
-USER clausroom
+COPY deploy/litestream.yml /etc/litestream.yml
+COPY deploy/entrypoint.sh /usr/local/bin/clausroom-entrypoint
+
+# The entrypoint starts as root only to take ownership of /data, then runs
+# everything as the clausroom user.
 VOLUME /data
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
+  CMD ["node", "-e", "fetch('http://127.0.0.1:' + process.env.AGENT_ROOM_PORT + '/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+
+ENTRYPOINT ["clausroom-entrypoint"]
 
 CMD ["node", "apps/server/dist/index.js"]

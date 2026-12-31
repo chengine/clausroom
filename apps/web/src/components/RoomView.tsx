@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULTS, type Approval, type Message, type User } from '@clausroom/protocol';
 import { errorText } from '../api.js';
 import { buildColorMap, colorFor } from '../colors.js';
@@ -84,6 +84,8 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
   );
 
   const items = useMemo<TimelineItem[]>(() => {
+    // Approvals from before the loaded history wait until it is scrolled to.
+    const from = state.hasOlder ? (state.messages[0]?.created_at ?? '') : '';
     const merged: TimelineItem[] = [
       ...state.messages.map<TimelineItem>((m) => ({
         kind: 'message',
@@ -91,7 +93,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         created_at: m.created_at,
         message: m,
       })),
-      ...state.approvals.map<TimelineItem>((a) => ({
+      ...state.approvals.filter((a) => a.created_at >= from).map<TimelineItem>((a) => ({
         kind: 'approval',
         id: a.id,
         created_at: a.created_at,
@@ -103,7 +105,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
     return merged;
-  }, [state.messages, state.approvals]);
+  }, [state.messages, state.approvals, state.hasOlder]);
 
   const turnRun = useMemo(() => agentTurnRun(state.messages), [state.messages]);
   const myParticipant = state.participants.find((p) => p.user_id === me.id);
@@ -153,6 +155,8 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
   const prevCountRef = useRef(0);
+  /** Set while a page of earlier messages is on its way. */
+  const olderRef = useRef<{ height: number; firstId: string | undefined } | null>(null);
   const [pinned, setPinned] = useState(true);
   const [unseen, setUnseen] = useState(0);
   const reducedMotion = useMemo(
@@ -173,7 +177,24 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     pinnedRef.current = nearBottom;
     setPinned(nearBottom);
     if (nearBottom) setUnseen(0);
+    if (el.scrollTop < 400 && !nearBottom && state.hasOlder && olderRef.current === null) {
+      olderRef.current = { height: el.scrollHeight, firstId: items[0]?.id };
+      actions.loadOlder().catch((err: unknown) => {
+        olderRef.current = null;
+        setActionError(`Could not load earlier messages: ${errorText(err)}`);
+      });
+    }
   }
+
+  // Earlier messages arrive above: keep what the person is reading in place.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const older = olderRef.current;
+    if (!el || !older || older.firstId === items[0]?.id) return;
+    el.scrollTop += el.scrollHeight - older.height;
+    prevCountRef.current = items.length;
+    olderRef.current = null;
+  }, [items]);
 
   useEffect(() => {
     const prev = prevCountRef.current;
@@ -181,7 +202,8 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     prevCountRef.current = items.length;
     if (delta <= 0) return;
     if (prev === 0 || pinnedRef.current) {
-      scrollToBottom(prev !== 0);
+      // Glide for a new message or two; jump when history has just loaded.
+      scrollToBottom(prev !== 0 && delta <= 3);
     } else {
       setUnseen((u) => u + delta);
     }
@@ -332,6 +354,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
                 <p>Say something below, or ask one of the agents a question.</p>
               </div>
             )}
+            {state.hasOlder && <p className="timeline__older">Loading earlier messages…</p>}
             {items.map((item) =>
               item.kind === 'message' ? (
                 <MessageCard

@@ -890,11 +890,21 @@ export class Store {
       .all(roomId, limit) as MessageJoinedRow[];
   }
 
-  /** Every message in the room, ascending (created_at, id) — used by export. */
-  listAllMessages(roomId: string): MessageJoinedRow[] {
-    return this.db
-      .prepare(`${MESSAGE_JOIN_SELECT} WHERE m.room_id = ? ORDER BY m.created_at ASC, m.id ASC`)
-      .all(roomId) as MessageJoinedRow[];
+  /** The newest page, or the page just before a cursor message; still ascending. */
+  listMessagesBefore(
+    roomId: string,
+    before: { created_at: string; id: string } | null,
+    limit: number,
+  ): MessageJoinedRow[] {
+    const bound = before ?? { created_at: '\uffff', id: '' };
+    const rows = this.db
+      .prepare(
+        `${MESSAGE_JOIN_SELECT}
+         WHERE m.room_id = ? AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
+         ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+      )
+      .all(roomId, bound.created_at, bound.created_at, bound.id, limit) as MessageJoinedRow[];
+    return rows.reverse();
   }
 
   latestMessageId(roomId: string): string | null {

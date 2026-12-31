@@ -1,0 +1,48 @@
+# Hosted clausroom on Render: https://render.com/docs/blueprint-spec
+# Setup steps, including where each value below comes from: docs/HOSTING.md
+services:
+  - type: web
+    name: clausroom
+    runtime: docker
+    plan: 1c-2g
+    region: virginia
+    dockerfilePath: deploy/Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: checksPass
+    maxShutdownDelaySeconds: 30
+    disk:
+      name: data
+      mountPath: /data
+      sizeGB: 10
+    envVars:
+      - key: AGENT_ROOM_PORT
+        value: 10000
+      # Render's proxies; checked after the first deploy (docs/HOSTING.md).
+      - key: AGENT_ROOM_TRUST_PROXY
+        value: 3
+      # What one room may store. The disk is shared by every room.
+      - key: AGENT_ROOM_ROOM_STORAGE_BYTES
+        value: 104857600
+      - key: AGENT_ROOM_MAX_ROOM_STORAGE_BYTES
+        value: 1073741824
+      - key: AGENT_ROOM_MAX_UPLOAD_BYTES
+        value: 26214400
+      - key: AGENT_ROOM_SIGNUPS
+        value: invited
+      - key: AGENT_ROOM_PUBLIC_BASE_URL
+        sync: false
+      - key: AGENT_ROOM_SIGNUP_EMAILS
+        sync: false
+      - key: AGENT_ROOM_GITHUB_CLIENT_ID
+        sync: false
+      - key: AGENT_ROOM_GITHUB_CLIENT_SECRET
+        sync: false
+      - key: BACKUP_BUCKET
+        sync: false
+      - key: BACKUP_ENDPOINT
+        sync: false
+      - key: BACKUP_ACCESS_KEY_ID
+        sync: false
+      - key: BACKUP_SECRET_ACCESS_KEY
+        sync: false

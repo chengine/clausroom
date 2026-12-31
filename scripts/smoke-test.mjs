@@ -1032,6 +1032,26 @@ async function main() {
       assert(md.includes('notes.md'), 'export must list the notes.md artifact');
     });
 
+    await step('history-pages', async () => {
+      const page = async (query) =>
+        expectStatus(
+          await api('GET', `/api/rooms/${room.id}/messages?${query}`, { token: student.token }),
+          200,
+          query,
+        ).data.messages.map((m) => m.id);
+      const all = await page('limit=500');
+      assert(all.length >= 6, 'room has enough messages to page through');
+      assertEq((await page('latest=true&limit=2')).join(), all.slice(-2).join(), 'latest page');
+      assertEq((await page(`before=${all.at(-2)}&limit=3`)).join(), all.slice(-5, -2).join(), 'page before');
+      assertEq((await page(`before=${all[0]}`)).length, 0, 'nothing before the first');
+      expectError(
+        await api('GET', `/api/rooms/${room.id}/messages?before=${all[1]}&after=${all[0]}`, { token: student.token }),
+        422,
+        'validation',
+        'two cursors',
+      );
+    });
+
     await step('healthz', async () => {
       const res = expectStatus(await api('GET', '/healthz'), 200, 'healthz');
       assertEq(res.data.ok, true, 'healthz body');
