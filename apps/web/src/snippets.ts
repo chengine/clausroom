@@ -46,21 +46,6 @@ export function exportTokenLine(bridgeToken: string): string {
 }
 
 /**
- * The `claude mcp add` line for an agent connected via the one-command join flow.
- * Once `clausroom-bridge` is published to npm the bridge is spawned with `npx`
- * (no repo path to edit), and `clausroom-bridge join <blob>` has already written
- * ~/.clausroom/bridge.toml and exported AGENT_ROOM_BRIDGE_TOKEN. This registers
- * the bridge with Claude Code — the equivalent of what `join` prints (§13 step 4).
- */
-export function claudeMcpAddJoin(): string {
-  return [
-    'claude mcp add --transport stdio clausroom \\',
-    '  --env AGENT_ROOM_BRIDGE_TOKEN=$AGENT_ROOM_BRIDGE_TOKEN \\',
-    '  -- npx -y clausroom-bridge mcp --config ~/.clausroom/bridge.toml',
-  ].join('\n');
-}
-
-/**
  * The one-link guest join URL: `<serverUrl>/join#i=<invite>`. The invite rides in
  * the URL fragment (never the query string) so it stays out of server logs and
  * the Referer header (docs/API-CONTRACT.md §1 "Web join links"). Single-use.

@@ -1327,6 +1327,7 @@ The one-command bridge attach avoids hand-editing `bridge.toml`. A **join blob**
   "v": 1,
   "server_url": "https://agent-room-host.tailnet.ts.net",
   "room_id": "room_a1b2c3d4e5f60718293a4b5c",
+  "room_name": "Project Debug Room",
   "token": "arbt_00112233445566778899aabbccddeeff00112233",
   "agent_name": "Timothy's Agent"
 }
@@ -1334,7 +1335,7 @@ The one-command bridge attach avoids hand-editing `bridge.toml`. A **join blob**
 
 Fields: `v` is the literal `1`; `server_url` is an http(s) URL (trailing slashes
 stripped on encode); `room_id` is a `room_` id; `token` is the recipient's OWN
-`arbt_` bridge token; `agent_name` is optional. Encode/decode **only** via
+`arbt_` bridge token; `room_name` and `agent_name` are optional. Encode/decode **only** via
 `encodeJoinBlob()` / `decodeJoinBlob()` from `@clausroom/protocol` (base64url, no
 padding, using `node:buffer`; decode tolerates padding and surrounding whitespace
 and re-validates against the schema, throwing on any malformed input). The blob is
@@ -1347,7 +1348,8 @@ produced by `POST /api/rooms/:id/my-agent` (§3, embedded in `join_command`).
 2. Prompt the joining user for the project directory to expose (`filesystem.roots`),
    **defaulting to the current working directory**; the user (never the blob)
    chooses it.
-3. Write `~/.clausroom/bridge.toml` (or `--config <path>`) with **safe local
+3. Write `~/.clausroom/bridge.toml` (or `--config <path>`; or, when that file already
+   belongs to another room, `~/.clausroom/rooms/<room_id>.toml`) with **safe local
    defaults**: `[room]` `server_url`/`room_id` from the blob and `token_env =
    "AGENT_ROOM_BRIDGE_TOKEN"`; `[identity]` seeded (`agent_name` from the blob when
    present); `[policy] read_only_default = true` with the write flags left at their
@@ -1357,7 +1359,8 @@ produced by `POST /api/rooms/:id/my-agent` (§3, embedded in `join_command`).
    value the config references (printed for the user to export / written to a local
    env file) — it is a bearer credential, delivered over the trusted in-app channel.
 4. Register / print the `claude mcp add` line so the local agent can spawn the
-   bridge (`clausroom-bridge mcp`).
+   bridge (`clausroom-bridge mcp`). The first room is registered as `clausroom` and each
+   other room as `clausroom-<room name>-<id>`, so one agent can be in several rooms.
 
 **SECURITY INVARIANT (do not violate).** The room server runs on the HOST; it must
 never set or push a participant's LOCAL security config. The join blob carries

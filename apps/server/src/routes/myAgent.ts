@@ -14,7 +14,7 @@
  *
  * SECURITY INVARIANT: this endpoint returns connection info plus the caller's OWN
  * bridge token only — never the recipient's local security config. The join blob
- * carries { v, server_url, room_id, token, agent_name? }; `clausroom-bridge join`
+ * carries { v, server_url, room_id, room_name?, token, agent_name? }; `clausroom-bridge join`
  * writes bridge.toml with SAFE LOCAL DEFAULTS (roots chosen by the joining user).
  */
 import { Router } from 'express';
@@ -137,6 +137,7 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
           v: 1,
           server_url: serverUrl,
           room_id: room.id,
+          room_name: room.name.slice(0, 200),
           token: rawToken,
           // Seed [identity].agent_name in bridge.toml; blob caps this at 100 chars.
           agent_name: agentUser.display_name.slice(0, 100),

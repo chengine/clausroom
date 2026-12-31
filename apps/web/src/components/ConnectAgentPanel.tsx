@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import type { MyAgentResponse } from '@clausroom/protocol';
 import { errorText } from '../api.js';
-import { claudeMcpAddJoin } from '../snippets.js';
 import { CopyButton } from './CopyButton.js';
 import { BotIcon, KeyIcon, RefreshIcon, XIcon } from './icons.js';
 
@@ -107,42 +106,30 @@ function ConnectAgentModal({
           </button>
         </header>
 
-        <p className="modal__warning">
-          <KeyIcon size={13} /> This bridge token and command are shown <strong>once</strong>. Copy
-          what you need before closing.
+        <p className="modal__text">
+          Run this in a terminal, in the project your agent should answer questions about.
         </p>
-
         <div className="snippet">
-          <div className="snippet__head">
-            <span className="snippet__title">Run this one command</span>
-            <CopyButton text={result.join_command} label="Copy command" />
-          </div>
           <pre className="snippet__pre">{result.join_command}</pre>
+          <CopyButton text={result.join_command} label="Copy command" />
         </div>
         <p className="field__hint">
-          Paste it into a terminal on the machine where your coding agent runs. It writes{' '}
-          <code>~/.clausroom/bridge.toml</code> with safe local defaults and asks which project
-          directory to expose — your local setup is never chosen by the server.
+          It asks which folder to share, read-only, and connects Claude Code for you. For another
+          agent, it prints the line to paste. The folder is always your choice, never the
+          room&rsquo;s.
+        </p>
+        <p className="modal__warning">
+          <KeyIcon size={13} /> The command is a key to your agent, so keep it private. It is shown
+          once.
         </p>
 
-        <div className="token-box">
-          <code className="token-box__value">{result.bridge_token}</code>
-          <CopyButton text={result.bridge_token} label="Copy token" />
-        </div>
-        <p className="field__hint">
-          The raw bridge token, in case you wire the bridge up by hand instead.
-        </p>
-
-        <div className="snippet">
-          <div className="snippet__head">
-            <span className="snippet__title">Then connect Claude Code</span>
-            <CopyButton text={claudeMcpAddJoin()} label="Copy" />
+        <details className="modal__more">
+          <summary>Set up the bridge by hand instead</summary>
+          <div className="token-box">
+            <code className="token-box__value">{result.bridge_token}</code>
+            <CopyButton text={result.bridge_token} label="Copy token" />
           </div>
-          <pre className="snippet__pre">{claudeMcpAddJoin()}</pre>
-        </div>
-        <p className="field__hint">
-          Equivalent to the <code>claude mcp add</code> line the join command prints for you.
-        </p>
+        </details>
       </div>
     </div>
   );

@@ -368,6 +368,7 @@ export const BridgeJoinBlobSchema = z.object({
   /** The joining agent's OWN bridge token (`arbt_` + 32 hex). */
   token: z.string().regex(/^arbt_[0-9a-f]{32}$/, 'token must be an arbt_ bridge token'),
   /** Optional display name used to seed [identity].agent_name in bridge.toml. */
+  room_name: z.string().max(200).optional(),
   agent_name: z.string().min(1).max(100).optional(),
 });
 export type BridgeJoinBlob = z.infer<typeof BridgeJoinBlobSchema>;

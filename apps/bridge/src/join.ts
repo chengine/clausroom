@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { stdin as input, stdout as output } from 'node:process';
 import * as readline from 'node:readline/promises';
+import { parse as parseToml } from 'smol-toml';
 import { DEFAULTS, decodeJoinBlob, type BridgeJoinBlob } from '@clausroom/protocol';
 import { ConfigError, DEFAULT_CONFIG_PATH, expandHome } from './config.js';
 
@@ -27,7 +28,7 @@ import { ConfigError, DEFAULT_CONFIG_PATH, expandHome } from './config.js';
 const TOKEN_ENV = 'AGENT_ROOM_BRIDGE_TOKEN';
 
 export interface JoinOptions {
-  /** --config <path>: bridge.toml location (default ~/.clausroom/bridge.toml). */
+  /** --config <path>: config location (default: see roomSlot). */
   config?: string;
   /** --project <dir>: directory to expose as filesystem.roots (else prompt/cwd). */
   project?: string;
@@ -92,6 +93,33 @@ function slug(s: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 40);
+}
+
+/** The room an existing config points at, or null when there is none to read. */
+function configuredRoom(configPath: string): string | null {
+  try {
+    const parsed = parseToml(fs.readFileSync(path.resolve(expandHome(configPath)), 'utf8'));
+    const room = parsed.room as { room_id?: unknown } | undefined;
+    return typeof room?.room_id === 'string' ? room.room_id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where this room's config goes and what the coding agent calls it. The first
+ * room gets bridge.toml and "clausroom"; every other room gets its own file and
+ * name, so an agent can be in several rooms at once.
+ */
+function roomSlot(blob: BridgeJoinBlob, configOption: string | undefined): { config: string; mcpName: string } {
+  if (configOption) return { config: configOption, mcpName: 'clausroom' };
+  const taken = fs.existsSync(expandHome(DEFAULT_CONFIG_PATH));
+  if (!taken || configuredRoom(DEFAULT_CONFIG_PATH) === blob.room_id) {
+    return { config: DEFAULT_CONFIG_PATH, mcpName: 'clausroom' };
+  }
+  const id = blob.room_id.replace(/[^A-Za-z0-9_-]/g, '');
+  const label = [slug(blob.room_name ?? '').slice(0, 30), id.slice(-4)].filter(Boolean).join('-');
+  return { config: `~/.clausroom/rooms/${id}.toml`, mcpName: `clausroom-${label}` };
 }
 
 function osUsername(): string {
@@ -186,6 +214,7 @@ function claudeOnPath(): boolean {
  */
 function registerClaude(
   token: string,
+  mcpName: string,
   configDisplay: string,
   out: (s: string) => void,
   warn: (s: string) => void,
@@ -199,7 +228,7 @@ function registerClaude(
     'add',
     '--transport',
     'stdio',
-    'clausroom',
+    mcpName,
     '--env',
     `${TOKEN_ENV}=${token}`,
     '--',
@@ -210,6 +239,8 @@ function registerClaude(
     '--config',
     configDisplay,
   ];
+  // A leftover entry holds the old token and would make `add` fail.
+  spawnSync('claude', ['mcp', 'remove', '--scope', 'local', mcpName], { stdio: 'ignore' });
   const res = spawnSync('claude', args, { stdio: 'inherit' });
   if (res.error || res.status !== 0) {
     warn(
@@ -218,7 +249,7 @@ function registerClaude(
     );
     return false;
   }
-  out('Registered the "clausroom" MCP server with Claude Code.');
+  out(`Registered the "${mcpName}" MCP server with Claude Code.`);
   return true;
 }
 
@@ -278,7 +309,7 @@ export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinR
   }
   const bridgeName = defaultBridgeName();
 
-  const configDisplay = opts.config && opts.config.length > 0 ? opts.config : DEFAULT_CONFIG_PATH;
+  const { config: configDisplay, mcpName } = roomSlot(blob, opts.config);
   const configResolved = path.resolve(expandHome(configDisplay));
 
   const tomlText = buildBridgeToml({
@@ -292,7 +323,7 @@ export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinR
 
   const exportLine = `export ${TOKEN_ENV}="${blob.token}"`;
   const mcpAddLine =
-    `claude mcp add --transport stdio clausroom --env ${TOKEN_ENV}=$${TOKEN_ENV} ` +
+    `claude mcp add --transport stdio ${mcpName} --env ${TOKEN_ENV}=$${TOKEN_ENV} ` +
     `-- npx -y clausroom-bridge mcp --config ${configDisplay}`;
 
   // --print: show everything, write nothing, run nothing.
@@ -349,7 +380,7 @@ export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinR
   out('');
 
   // 6. Register with Claude Code directly when possible; else print the command.
-  const registered = registerClaude(blob.token, configDisplay, out, warn);
+  const registered = registerClaude(blob.token, mcpName, configDisplay, out, warn);
   if (!registered) {
     out('Register the bridge with your local coding agent (copy-paste):');
     out(mcpAddLine);

@@ -1797,6 +1797,28 @@ async function main() {
         'written config references the token via token_env',
       );
       assert(!toml.includes(joinToken), 'the raw bridge token must NEVER be written into bridge.toml');
+
+      // (3) a second room gets its own config and name; the first is left alone.
+      const second = decodeJoinBlob(joinBlob);
+      second.room_id = 'room_ffffffffffffffffffff0002';
+      second.room_name = 'Second Room!';
+      await runNodeCli(
+        [BRIDGE_ENTRY, 'join', encodeJoinBlob(second), '--project', writeProject],
+        { ...inheritedChildEnv(), HOME: joinHome, USERPROFILE: joinHome, PATH: tmpRoot, Path: tmpRoot },
+        30_000,
+      ).then((run) =>
+        assert(
+          run.stdout.includes('claude mcp add --transport stdio clausroom-second-room-0002 '),
+          `second room's own MCP name; got:\n${run.stdout}\n${run.stderr}`,
+        ),
+      );
+      assertEq(fs.readFileSync(configPath, 'utf8'), toml, 'first config untouched');
+      assert(
+        fs
+          .readFileSync(path.join(joinHome, '.clausroom', 'rooms', `${second.room_id}.toml`), 'utf8')
+          .includes(second.room_id),
+        'second config written',
+      );
     });
 
     await step('join-route-served', async () => {
