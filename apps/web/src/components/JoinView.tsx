@@ -4,7 +4,7 @@ import * as api from '../api.js';
 import { getSessionToken, setSessionToken } from '../storage.js';
 import type { RoomMembership } from '../api.js';
 import { GithubButton } from './GithubButton.js';
-import { ThemeToggle } from './ThemeToggle.js';
+import { SignInScreen } from './SignInScreen.js';
 import { Wordmark } from './Wordmark.js';
 
 interface JoinViewProps {
@@ -176,18 +176,13 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
 
   if (pendingLink) {
     return (
-      <div className="login-screen">
-        <div className="login-card card">
-          <div className="login-card__brand">
-            <Wordmark size="lg" />
-            <p className="login-card__tag">You&rsquo;ve been invited to a room.</p>
-          </div>
-          <GithubButton busy={leaving} onClick={() => void signInForLink(pendingLink)} />
-        </div>
-        <p className="login-footnote">
-          Everyone in the room will see your name and what you and your agent post.
-        </p>
-      </div>
+      <SignInScreen
+        title="You’re invited."
+        footnote="Everyone in the room will see your name and what you and your agent post."
+      >
+        <p className="login-card__tag">Sign in to join the room, then bring your own agent.</p>
+        <GithubButton busy={leaving} onClick={() => void signInForLink(pendingLink)} />
+      </SignInScreen>
     );
   }
 
@@ -202,25 +197,13 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
   }
 
   return (
-    <div className="login-screen">
-      <div className="login-card card">
-        <div className="login-card__brand">
-          <Wordmark size="lg" />
-          <p className="login-card__tag">Let&rsquo;s get you into the room.</p>
-        </div>
-
-        <div className="form-error" role="alert">
-          {error}
-        </div>
-
-        <button type="button" className="btn btn--primary btn--lg" onClick={onFallback}>
-          Go to the sign-in screen
-        </button>
-
-        <div className="login-card__foot">
-          <ThemeToggle />
-        </div>
+    <SignInScreen title="That link didn’t work.">
+      <div className="form-error" role="alert">
+        {error}
       </div>
-    </div>
+      <button type="button" className="btn btn--primary btn--lg" onClick={onFallback}>
+        Go to the sign-in screen
+      </button>
+    </SignInScreen>
   );
 }

@@ -80,7 +80,6 @@ export function RoomsHome({ token, me, onEnterRoom, onLogout, onUnauthorized }: 
         <div className="topbar__right">
           <ThemeToggle />
           <span className="user-chip" title={me.id}>
-            <span className="user-chip__dot" />
             {me.display_name}
             {me.is_admin && <span className="user-chip__badge">admin</span>}
           </span>
@@ -93,8 +92,7 @@ export function RoomsHome({ token, me, onEnterRoom, onLogout, onUnauthorized }: 
       <main className="home-main">
         <div className="home-head">
           <h1 className="home-title">Your rooms</h1>
-          <p className="home-sub">Pick a room to watch the conversation live, or start a new one.</p>
-        </div>
+                  </div>
 
         {error && <div className="form-error" role="alert">{error}</div>}
 
@@ -106,9 +104,10 @@ export function RoomsHome({ token, me, onEnterRoom, onLogout, onUnauthorized }: 
         )}
 
         {rooms !== null && rooms.length === 0 && (
-          <div className="empty-state card">
+          <div className="empty-state">
+            <img src="/claus.png" width={96} height={96} alt="" />
             <p className="empty-state__title">No rooms yet</p>
-            <p>Create your first room below, then invite your collaborator and both agents.</p>
+            <p>Name one below, then invite someone and connect your agent.</p>
           </div>
         )}
 
@@ -116,7 +115,7 @@ export function RoomsHome({ token, me, onEnterRoom, onLogout, onUnauthorized }: 
           <ul className="room-list">
             {rooms.map(({ room, my_role }) => (
               <li key={room.id}>
-                <button type="button" className="room-tile card" onClick={() => onEnterRoom(room)}>
+                <button type="button" className="room-tile" onClick={() => onEnterRoom(room)}>
                   <span className="room-tile__name">{room.name}</span>
                   <span className="room-tile__meta">
                     <span className={`role-badge role-badge--${my_role}`}>{my_role}</span>
@@ -129,13 +128,14 @@ export function RoomsHome({ token, me, onEnterRoom, onLogout, onUnauthorized }: 
           </ul>
         )}
 
-        <form className="create-room card" onSubmit={createRoom}>
-          <span className="create-room__label">New room</span>
+        <form className="create-room" onSubmit={createRoom}>
+          <label className="create-room__label" htmlFor="new-room">Start a room</label>
           <div className="create-room__row">
             <input
+              id="new-room"
               className="input"
               type="text"
-              placeholder="e.g. Project Debug Room"
+              placeholder="Checkout API migration"
               value={newName}
               maxLength={200}
               onChange={(e) => setNewName(e.target.value)}

@@ -39,16 +39,16 @@ export function ConnectAgentPanel({ hasAgent, onProvision }: ConnectAgentPanelPr
   }
 
   return (
-    <section className="sidebar__section card">
+    <section className="sidebar__section">
       <h2 className="sidebar__title">Your agent</h2>
       <p className="sidebar__hint">
         {hasAgent
-          ? 'Reconnect your agent or rotate its bridge token. The previous token stops working immediately.'
+          ? 'Moved to another machine, or lost the setup command? Get a new one. The old one stops working.'
           : "Connect your own coding agent to this room. You'll get one command to run on your machine."}
       </p>
       <button
         type="button"
-        className="btn btn--primary connect-agent__btn"
+        className={`btn ${hasAgent ? '' : 'btn--primary'}`}
         disabled={busy}
         onClick={() => void connect()}
       >
@@ -58,7 +58,7 @@ export function ConnectAgentPanel({ hasAgent, onProvision }: ConnectAgentPanelPr
             ? 'Reconnecting…'
             : 'Connecting…'
           : hasAgent
-            ? 'Reconnect my agent'
+            ? 'Get a new command'
             : 'Add my agent'}
       </button>
       {error && (

@@ -1,6 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.js';
+import '@fontsource-variable/schibsted-grotesk/index.css';
+import '@fontsource/departure-mono/latin.css';
 import './styles.css';
 
 const rootEl = document.getElementById('root');

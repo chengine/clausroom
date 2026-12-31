@@ -1,10 +1,10 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import type { Approval, Participant, Room } from '@clausroom/protocol';
 import { errorText } from '../api.js';
-import { initials } from '../format.js';
 import { ApprovalCard, effectiveStatus } from './ApprovalCard.js';
+import { Avatar } from './Avatar.js';
 import { RoomSummary } from './RoomSummary.js';
-import { BotIcon, PauseIcon, PersonIcon, PlayIcon } from './icons.js';
+import { PauseIcon, PlayIcon } from './icons.js';
 
 interface SidebarProps {
   room: Room | null;
@@ -30,6 +30,7 @@ interface SidebarProps {
   onActionError: (message: string) => void;
   /** "Connect your agent" panel, rendered for human participants (null otherwise). */
   agentPanel?: ReactNode;
+  hasAgent: boolean;
 }
 
 export function Sidebar({
@@ -51,20 +52,24 @@ export function Sidebar({
   onRespondApproval,
   onActionError,
   agentPanel,
+  hasAgent,
 }: SidebarProps) {
   const [pauseBusy, setPauseBusy] = useState<string | null>(null);
   const [continueBusy, setContinueBusy] = useState(false);
   const online = new Set(onlineUserIds);
 
-  const ordered = [...participants].sort((a, b) => {
-    const rank = (p: Participant) =>
-      p.role === 'owner' ? 0 : p.user.kind === 'human' ? 1 : p.user.kind === 'agent' ? 2 : 3;
-    return (
-      rank(a) - rank(b) ||
+  // Everyone's agents sit under the person who steers them.
+  const byJoined = [...participants].sort(
+    (a, b) =>
+      Number(b.role === 'owner') - Number(a.role === 'owner') ||
       a.user.created_at.localeCompare(b.user.created_at) ||
-      a.user_id.localeCompare(b.user_id)
-    );
-  });
+      a.user_id.localeCompare(b.user_id),
+  );
+  const isAgentOf = (p: Participant, owner: Participant) =>
+    p.user.kind === 'agent' && p.user.owner_user_id === owner.user_id;
+  const crews = byJoined
+    .filter((p) => p.user.kind !== 'agent' || !byJoined.some((owner) => isAgentOf(p, owner)))
+    .map((lead) => [lead, ...byJoined.filter((p) => isAgentOf(p, lead))]);
 
   const pending = approvals.filter((a) => effectiveStatus(a) === 'pending');
 
@@ -94,81 +99,70 @@ export function Sidebar({
     }
   }
 
+  function describe(p: Participant): string {
+    if (p.user.kind === 'agent') return online.has(p.user_id) ? 'connected' : 'not connected';
+    const role = p.role === 'human' ? 'guest' : p.role;
+    return p.user_id === meId ? `you, ${role}` : role;
+  }
+
   return (
-    <aside className="sidebar">
-      {room && (
-        <RoomSummary
-          room={room}
-          canEdit={iAmHuman && canSend}
-          nameOf={nameOf}
-          onSave={onUpdateSummary}
-        />
-      )}
+    <aside className="sidebar" id="room-sidebar">
+      {!hasAgent && agentPanel}
 
-      {agentPanel}
-
-      <section className="sidebar__section card">
-        <h2 className="sidebar__title">Participants</h2>
-        <ul className="participant-list">
-          {ordered.map((p) => {
-            const working = p.user.kind === 'agent' && workingUserIds.has(p.user_id);
-            return (
-            <li
-              key={p.user_id}
-              className="participant"
-              style={{ '--pc': colorOf(p.user_id) } as CSSProperties}
-            >
-              <span className="participant__avatar">
-                {initials(p.user.display_name)}
-                <span
-                  className={`presence-dot${online.has(p.user_id) ? ' presence-dot--on' : ''}${
-                    working ? ' presence-dot--working' : ''
-                  }`}
-                  title={working ? 'working…' : online.has(p.user_id) ? 'online' : 'offline'}
-                />
-              </span>
-              <span className="participant__info">
-                <span className="participant__name">
-                  {p.user.display_name}
-                  {p.user_id === meId && <span className="participant__you">you</span>}
-                </span>
-                <span className="participant__meta">
-                  {p.user.kind === 'agent' ? <BotIcon size={11} /> : <PersonIcon size={11} />}
-                  <span>{p.role}</span>
-                  {p.user.kind === 'agent' && p.user.owner_user_id && (
-                    <span className="participant__owner">· steered by {nameOf(p.user.owner_user_id)}</span>
-                  )}
-                  {working && (
-                    <span className="working-pill">
-                      <span className="working-pill__dot" />
-                      working…
-                    </span>
-                  )}
-                </span>
-              </span>
-              {p.user.kind === 'agent' &&
-                (iAmHuman ? (
-                  <button
-                    type="button"
-                    className={`pause-toggle${p.paused ? ' pause-toggle--paused' : ''}`}
-                    disabled={pauseBusy === p.user_id}
-                    onClick={() => void togglePause(p)}
-                    title={p.paused ? 'Resume this agent' : 'Pause this agent'}
+      <section className="sidebar__section">
+        <h2 className="sidebar__title">In this room</h2>
+        <ul className="crew-list">
+          {crews.map((crew) => (
+            <li key={crew[0]?.user_id} className="crew">
+              {crew.map((p) => {
+                const isAgent = p.user.kind === 'agent';
+                const working = isAgent && workingUserIds.has(p.user_id);
+                return (
+                  <div
+                    key={p.user_id}
+                    className={`participant${isAgent ? ' participant--agent' : ''}`}
+                    style={{ '--pc': colorOf(p.user_id) } as CSSProperties}
                   >
-                    {p.paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
-                    <span>{p.paused ? 'Paused' : 'Live'}</span>
-                  </button>
-                ) : (
-                  p.paused && <span className="pill pill--warn">paused</span>
-                ))}
+                    <Avatar
+                      id={p.user_id}
+                      name={p.user.display_name}
+                      isAgent={isAgent}
+                      online={online.has(p.user_id)}
+                      working={working}
+                    />
+                    <span className="participant__info">
+                      <span className="participant__name" title={p.user.display_name}>
+                        {p.user.display_name}
+                      </span>
+                      <span className="participant__meta">
+                        {working ? 'working…' : describe(p)}
+                      </span>
+                    </span>
+                    {isAgent &&
+                      (iAmHuman ? (
+                        <button
+                          type="button"
+                          className={`btn btn--sm ${p.paused ? 'btn--resume' : 'btn--ghost'}`}
+                          disabled={pauseBusy === p.user_id}
+                          onClick={() => void togglePause(p)}
+                          aria-label={`${p.paused ? 'Resume' : 'Pause'} ${p.user.display_name}`}
+                        >
+                          {p.paused ? <PlayIcon size={13} /> : <PauseIcon size={13} />}
+                          {p.paused ? 'Resume' : 'Pause'}
+                        </button>
+                      ) : (
+                        p.paused && <span className="pill pill--warn">paused</span>
+                      ))}
+                  </div>
+                );
+              })}
             </li>
-            );
-          })}
+          ))}
         </ul>
       </section>
 
-      <section className="sidebar__section card">
-        <h2 className="sidebar__title">Agent turn budget</h2>
+      <section className="sidebar__section">
+        <h2 className="sidebar__title">Agent turns</h2>
         <div
           className="turn-budget"
           role="meter"
@@ -193,8 +187,8 @@ export function Sidebar({
         </div>
         <p className="sidebar__hint">
           {turnRun >= maxTurns
-            ? 'Limit reached — agents must wait for a human message.'
-            : 'Consecutive agent messages since the last human message.'}
+            ? 'Agents are waiting for a person to say something.'
+            : 'Messages agents have sent since a person last spoke.'}
         </p>
         {turnRun >= maxTurns && iAmHuman && canSend && (
           <button
@@ -204,19 +198,16 @@ export function Sidebar({
             onClick={() => void grantContinue()}
           >
             <PlayIcon size={14} />
-            {continueBusy ? 'Granting…' : 'Continue — grant more agent turns'}
+            {continueBusy ? 'Continuing…' : 'Let agents continue'}
           </button>
         )}
       </section>
 
-      <section className="sidebar__section card">
-        <h2 className="sidebar__title">
-          Pending approvals
-          {pending.length > 0 && <span className="count-badge">{pending.length}</span>}
-        </h2>
-        {pending.length === 0 ? (
-          <p className="sidebar__hint">Nothing waiting on a human right now.</p>
-        ) : (
+      {pending.length > 0 && (
+        <section className="sidebar__section">
+          <h2 className="sidebar__title">
+            Waiting for approval <span className="count-badge">{pending.length}</span>
+          </h2>
           <div className="sidebar__approvals">
             {pending.map((a) => (
               <ApprovalCard
@@ -229,8 +220,19 @@ export function Sidebar({
               />
             ))}
           </div>
-        )}
-      </section>
+        </section>
+      )}
+
+      {room && (
+        <RoomSummary
+          room={room}
+          canEdit={iAmHuman && canSend}
+          nameOf={nameOf}
+          onSave={onUpdateSummary}
+        />
+      )}
+
+      {hasAgent && agentPanel}
     </aside>
   );
 }

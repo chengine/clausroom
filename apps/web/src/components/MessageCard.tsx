@@ -1,8 +1,12 @@
 import { useState, type CSSProperties } from 'react';
 import type { Artifact, Message } from '@clausroom/protocol';
-import { fmtTime, humanSize, initials, isArtifactDead, preview, shortSha, typeLabel } from '../format.js';
-import { BotIcon, CheckIcon, DownloadIcon, FileIcon, PersonIcon, ReplyIcon, SparkIcon } from './icons.js';
+import { fmtTime, humanSize, isArtifactDead, preview, shortSha, typeLabel } from '../format.js';
+import { CheckIcon, DownloadIcon, FileIcon, ReplyIcon, SparkIcon } from './icons.js';
+import { Avatar } from './Avatar.js';
 import { Markdown } from './Markdown.js';
+
+/** Types that say nothing the sender does not already show. */
+const PLAIN_TYPES = new Set(['human_message']);
 
 interface MessageCardProps {
   message: Message;
@@ -72,27 +76,24 @@ export function MessageCard({
 
   return (
     <article
-      className={`msg-card ${mine ? 'msg-card--mine' : 'msg-card--theirs'}`}
+      className={`msg-card msg-card--${mine ? 'mine' : 'theirs'} msg-card--${isAgent ? 'agent' : 'human'}`}
       data-message-id={message.id}
       style={{ '--pc': color } as CSSProperties}
     >
-      <div className="msg-card__avatar" aria-hidden="true">
-        {initials(message.sender.display_name)}
-        {senderWorking && (
-          <span className="presence-dot presence-dot--on presence-dot--working" title="working…" />
-        )}
-      </div>
+      <Avatar
+        id={message.sender.id}
+        name={message.sender.display_name}
+        isAgent={isAgent}
+        working={senderWorking}
+      />
       <div className="msg-card__main">
         <header className="msg-card__head">
-          <span className="msg-card__sender">
-            <span className="msg-card__kind" title={message.sender.kind}>
-              {isAgent ? <BotIcon size={14} /> : <PersonIcon size={14} />}
+          <span className="msg-card__sender">{message.sender.display_name}</span>
+          {!PLAIN_TYPES.has(message.message_type) && (
+            <span className={`type-badge type-badge--${message.message_type}`}>
+              {typeLabel(message.message_type)}
             </span>
-            {message.sender.display_name}
-          </span>
-          <span className={`type-badge type-badge--${message.message_type}`}>
-            {typeLabel(message.message_type)}
-          </span>
+          )}
           {message.confidence && (
             <span className={`confidence-chip confidence-chip--${message.confidence}`}>
               {message.confidence} confidence
@@ -103,9 +104,10 @@ export function MessageCard({
           </time>
         </header>
 
+        <div className="msg-card__bubble">
         {message.recipient_ids.length > 0 && (
           <div className="msg-card__recipients">
-            to: {message.recipient_ids.map((id) => nameOf(id)).join(', ')}
+            to {message.recipient_ids.map((id) => nameOf(id)).join(', ')}
           </div>
         )}
 
@@ -179,6 +181,7 @@ export function MessageCard({
             })}
           </div>
         )}
+        </div>
       </div>
     </article>
   );

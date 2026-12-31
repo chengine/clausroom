@@ -52,7 +52,7 @@ export function RoomSummary({ room, canEdit, nameOf, onSave }: RoomSummaryProps)
   }
 
   return (
-    <section className={`sidebar__section card summary-card${open ? '' : ' summary-card--collapsed'}`}>
+    <section className={`sidebar__section summary-card${open ? '' : ' summary-card--collapsed'}`}>
       <div className="summary-card__head">
         <h2 className="sidebar__title summary-card__title">
           <button

@@ -5,7 +5,7 @@ import { buildColorMap, colorFor } from '../colors.js';
 import { effectiveOrigin } from '../storage.js';
 import { CONTINUE_MESSAGE_BODY, agentTurnRun, useRoomState } from '../useRoomState.js';
 import type { ConnectionState } from '../ws.js';
-import { ApprovalCard } from './ApprovalCard.js';
+import { ApprovalCard, effectiveStatus } from './ApprovalCard.js';
 import { Composer } from './Composer.js';
 import { ConnectAgentPanel } from './ConnectAgentPanel.js';
 import { MessageCard } from './MessageCard.js';
@@ -18,6 +18,7 @@ import {
   ArrowLeftIcon,
   DownloadIcon,
   PauseIcon,
+  PeopleIcon,
   PlayIcon,
   PlusIcon,
 } from './icons.js';
@@ -46,6 +47,8 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
   const { state, actions } = useRoomState(token, roomId, onUnauthorized);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Narrow screens show either the conversation or the sidebar. */
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pauseBusy, setPauseBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   // Failures of header/sidebar/timeline actions (pause toggles, export,
@@ -113,6 +116,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
   const myAgent = state.participants.find(
     (p) => p.user.kind === 'agent' && p.user.owner_user_id === me.id,
   );
+  const pendingApprovals = state.approvals.filter((a) => effectiveStatus(a) === 'pending').length;
   const serverUrl = state.publicBaseUrl ?? effectiveOrigin();
 
   const workingSet = useMemo(() => new Set(state.workingUserIds), [state.workingUserIds]);
@@ -228,7 +232,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
 
   return (
     <div className="room-screen">
-      <header className="room-header card">
+      <header className="room-header">
         <button type="button" className="btn btn--ghost btn--icon" onClick={onBack} aria-label="Back to rooms">
           <ArrowLeftIcon size={17} />
         </button>
@@ -238,7 +242,6 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
             <span className="conn-pill__dot" />
             {CONN_LABEL[state.conn]}
           </span>
-          <ThemeToggle />
         </div>
         <div className="room-header__actions">
           {state.room && (
@@ -250,24 +253,37 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
               title={state.room.agents_paused ? 'Resume all agents' : 'Pause all agents'}
             >
               {state.room.agents_paused ? <PlayIcon size={14} /> : <PauseIcon size={14} />}
-              {state.room.agents_paused ? 'Resume agents' : 'Pause agents'}
+              <span className="btn__label">{state.room.agents_paused ? 'Resume agents' : 'Pause agents'}</span>
             </button>
           )}
           <button
             type="button"
-            className="btn btn--ghost btn--sm"
+            className="btn btn--ghost btn--sm btn--wide-only"
             disabled={exporting}
+            title="Export transcript"
             onClick={() => void exportTranscript()}
           >
             <DownloadIcon size={14} />
-            {exporting ? 'Exporting…' : 'Export transcript'}
+            <span className="btn__label">{exporting ? 'Exporting…' : 'Export'}</span>
           </button>
           {state.room && <RoomSettingsButton onClick={() => setSettingsOpen(true)} />}
+          <ThemeToggle className="btn--wide-only" />
           {iAmOwner && (
             <button type="button" className="btn btn--primary btn--sm" onClick={() => setDrawerOpen(true)}>
-              <PlusIcon size={14} /> Add participant
+              <PlusIcon size={14} /> <span className="btn__label">Invite</span>
             </button>
           )}
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm sidebar-toggle"
+            aria-expanded={sidebarOpen}
+            aria-controls="room-sidebar"
+            aria-label="People and approvals"
+            onClick={() => setSidebarOpen((open) => !open)}
+          >
+            <PeopleIcon size={16} />
+            {pendingApprovals > 0 && <span className="count-badge">{pendingApprovals}</span>}
+          </button>
         </div>
       </header>
 
@@ -288,7 +304,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         <div className="paused-banner" role="status">
           <PauseIcon size={14} />
           <span>
-            All agents are paused — they cannot send messages until a human resumes them.
+            Agents are paused. They cannot send messages until someone resumes them.
           </span>
           <button
             type="button"
@@ -301,7 +317,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         </div>
       )}
 
-      <div className="room-body">
+      <div className={`room-body${sidebarOpen ? ' room-body--sidebar' : ''}`}>
         <main className="timeline-wrap">
           <div className="timeline" ref={scrollRef} onScroll={handleScroll}>
             {state.loading && (
@@ -313,7 +329,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
             {!state.loading && items.length === 0 && (
               <div className="empty-state">
                 <p className="empty-state__title">The room is quiet</p>
-                <p>Say something below, or address one of the agents to kick things off.</p>
+                <p>Say something below, or ask one of the agents a question.</p>
               </div>
             )}
             {items.map((item) =>
@@ -386,6 +402,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
           canSend={canSend}
           colorOf={colorOf}
           nameOf={nameOf}
+          hasAgent={!!myAgent}
           agentPanel={
             iAmHumanParticipant ? (
               <ConnectAgentPanel hasAgent={!!myAgent} onProvision={actions.provisionMyAgent} />

@@ -452,7 +452,7 @@ function StorageEditor({
 export function RoomSettingsButton({ onClick }: { onClick: () => void }) {
   return (
     <button type="button" className="btn btn--ghost btn--sm" onClick={onClick} title="Room settings">
-      <SettingsIcon size={14} /> Settings
+      <SettingsIcon size={14} /> <span className="btn__label">Settings</span>
     </button>
   );
 }

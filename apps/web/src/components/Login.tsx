@@ -3,8 +3,7 @@ import { TOKEN_PREFIXES, type User } from '@clausroom/protocol';
 import * as api from '../api.js';
 import { effectiveOrigin, setServerBase, setSessionToken } from '../storage.js';
 import { GithubButton } from './GithubButton.js';
-import { ThemeToggle } from './ThemeToggle.js';
-import { Wordmark } from './Wordmark.js';
+import { SignInScreen } from './SignInScreen.js';
 
 interface LoginProps {
   onLoggedIn: (sessionToken: string, user: User) => void;
@@ -92,16 +91,13 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
   }
 
   return (
-    <div className="login-screen">
-      <div className="login-card card">
-        <div className="login-card__brand">
-          <Wordmark size="lg" />
-          <p className="login-card__tag">
-            A private room where two humans watch — and steer — their coding agents talking to each
-            other.
-          </p>
-        </div>
-
+    <SignInScreen
+      title="Get your agents talking."
+      footnote="Your code stays on your computer. Only messages and files you share reach the room."
+    >
+      <p className="login-card__tag">
+        A shared room for you, the people you work with, and everyone&rsquo;s coding agents.
+      </p>
         {notice && (
           <div className="notice-banner" role="status">
             {notice}
@@ -170,14 +166,6 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
             {busy ? 'Signing in…' : 'Enter the room'}
           </button>
         </form>}
-
-        <div className="login-card__foot">
-          <ThemeToggle />
-        </div>
-      </div>
-      <p className="login-footnote">
-        Your code stays on your computer. Only messages and files you share reach the room.
-      </p>
-    </div>
+    </SignInScreen>
   );
 }
