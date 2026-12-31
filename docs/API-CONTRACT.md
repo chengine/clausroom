@@ -297,7 +297,30 @@ or
 { "invite_token": "arit_a0b1c2d3e4f5a0b1c2d3e4f5a0b1c2d3e4f5a0b1" }
 ```
 
-Errors: `404 not_found` (no such participant in this room).
+An invite logs in as the target's whole identity, so a human's token can be rotated
+only if the caller owns **every** room that person is in (rotating your own is always
+allowed). Otherwise → `409 conflict`, and nothing is revoked or minted. The owner can
+still remove them (below).
+
+Side effect: the revoked tokens' open WebSockets are closed with `4001` before the
+response is sent, and receive no later frames.
+
+Errors: `404 not_found` (no such participant in this room), `409 conflict` (above).
+
+### DELETE /api/rooms/:id/participants/:userId
+
+Auth: room **owner** only. Removes the participant, plus any agents they own in this
+room, and revokes those agents' bridge tokens for this room. A human left in no room
+at all also has their invite and session tokens revoked; one who is still in another
+room keeps their login. Messages and artifacts stay.
+
+Response `200`: `{ "removed_user_ids": ["user_…"] }`
+
+Side effects: the removed users' WebSockets in this room are closed with `4003`, and
+`participant_removed` is broadcast once per removed user.
+
+Errors: `404 not_found` (no such participant), `422 validation` (the owner removing
+themselves).
 
 ### POST /api/rooms/:id/my-agent
 
@@ -400,7 +423,8 @@ during a rolling upgrade.
   and the room set no override; matches the server's resolved retention value). A
   per-room override can only set a finite `>= 0` retention — it can never disable
   retention; only the global env default can (§5).
-- `effective_settings.storage_bytes` — int > 0.
+- `effective_settings.storage_bytes` — int > 0, never above
+  `AGENT_ROOM_MAX_ROOM_STORAGE_BYTES` even if a larger override is stored.
 
 **Per-request read semantics (BINDING — changes apply with NO restart).** The
 server reads the resolved setting on **every** request from `room override ??
@@ -440,7 +464,7 @@ Request (`RoomSettingsPatchRequest`): each field is **optional** and three-value
 - Explicit **`null`** → **clear** that override back to the server global env default.
 - A **number** → **set** that override (validated against the ranges in the table
   above: `max_auto_turns` int 1..100; `retention_days` number `>= 0`;
-  `storage_bytes` int `> 0`). Any out-of-range or wrong-typed value → `422 validation`.
+  `storage_bytes` int `> 0` and at most `AGENT_ROOM_MAX_ROOM_STORAGE_BYTES`). Any out-of-range or wrong-typed value → `422 validation`.
 
 An empty body `{}` is valid and a no-op. The example above raises the turn limit
 to 10, resets retention to the global default, and sets a 2 GiB quota.
@@ -872,13 +896,13 @@ Every non-2xx response body is (`ApiError`):
 | `participant_paused`| 403  | agent send while participant `paused` |
 | `approval_required` | 403  | agent upload gate not satisfied |
 | `not_found`         | 404  | unknown room/message/artifact/approval/participant, or room hidden from non-participant |
-| `conflict`          | 409  | respond to a non-pending approval; duplicate state transition |
+| `conflict`          | 409  | respond to a non-pending approval; duplicate state transition; reissuing the login of someone who is in rooms you do not own (§3) |
 | `too_large`         | 413  | upload over `AGENT_ROOM_MAX_UPLOAD_BYTES`; JSON body over 1 MB |
 | `quota_exceeded`    | 413  | upload would push the room's non-deleted artifact bytes over `AGENT_ROOM_ROOM_STORAGE_BYTES` (§5) |
 | `validation`        | 422  | schema/reference validation failure |
 | `inline_blob`       | 422  | 2000+ char base64-ish run in `body_markdown` |
 | `turn_limit`        | 429  | agent auto-turn run limit |
-| `rate_limited`      | 429  | >30 messages/min/user |
+| `rate_limited`      | 429  | >30 messages/min/user; >20 failed logins/min/client IP (with `Retry-After`) |
 
 ---
 
@@ -892,7 +916,8 @@ GET /ws?room_id=<room_id>&token=<session-or-bridge-token>
   participant of `room_id`. On failure the server closes the socket immediately:
   close code `4001` (bad/missing/expired token — an expired session per §1 rule 4
   counts), `4003` (not a participant / bridge token for a different room),
-  `4004` (unknown room). No HTTP-style body.
+  `4004` (unknown room). No HTTP-style body. An open socket is closed with `4001`
+  when its token is revoked and `4003` when its user is removed from the room.
 - On successful connect the server sends one `hello` frame:
 
 ```json
@@ -910,7 +935,8 @@ GET /ws?room_id=<room_id>&token=<session-or-bridge-token>
   the `after` cursor for `GET …/messages`.
 
 - Server push frames (all conform to `WsServerFrameSchema`): `message_created`,
-  `approval_created`, `approval_resolved`, `participant_updated`, `room_updated`,
+  `approval_created`, `approval_resolved`, `participant_updated`,
+  `participant_removed` (`{"type":"participant_removed","user_id":"…"}`), `room_updated`,
   `presence` (`{"type":"presence","online_user_ids":[…]}`, broadcast whenever the
   set of online users changes — join/leave), and `activity` (below).
 - Client → server frames (`WsClientFrameSchema`, a discriminated union):
@@ -970,6 +996,8 @@ learns from subsequent frames).
 | `AGENT_ROOM_REQUIRE_APPROVAL_BYTES` | `1048576` | Agent-upload approval threshold. |
 | `AGENT_ROOM_ARTIFACT_RETENTION_DAYS` | `30` | Artifact retention, float days. `0` = immediate expiry; negative or `off` disables expiry (§5). Per-room overridable via `PATCH /api/rooms/:id/settings` (§3). |
 | `AGENT_ROOM_ROOM_STORAGE_BYTES` | `1073741824` | Per-room quota on the sum of non-deleted artifact `size_bytes` (§5). Per-room overridable via `PATCH /api/rooms/:id/settings` (§3). |
+| `AGENT_ROOM_MAX_ROOM_STORAGE_BYTES` | `10737418240` | Highest per-room quota an owner can set. Never below `AGENT_ROOM_ROOM_STORAGE_BYTES`. |
+| `AGENT_ROOM_TRUST_PROXY` | `loopback` | Proxies trusted to report the client IP (`X-Forwarded-For`), used to limit failed logins: `off`, a hop count, or a comma-separated list of addresses/subnets. |
 | `AGENT_ROOM_SESSION_TTL_DAYS` | `30` | Session-token sliding expiry, float days (§1 rule 4). |
 | `AGENT_ROOM_MAX_AUTO_TURNS` | `3` | Consecutive agent-message limit. Per-room overridable via `PATCH /api/rooms/:id/settings` (§3). |
 | `AGENT_ROOM_WEB_DIST` | *(unset)* | Optional override of the web dist dir. |

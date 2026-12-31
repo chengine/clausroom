@@ -97,6 +97,7 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
           store.revokeBridgeTokens(agentUser.id, room.id, now);
           store.insertToken(bridgeTokenRow(rawToken, agentUser, room.id, now));
         });
+        hub.disconnectUser(agentUser.id, room.id, 4001, 'token revoked');
       } else {
         // Create a new agent user owned by the caller, insert it as a participant,
         // and mint its bridge token. Cap the server default name at 100 chars.

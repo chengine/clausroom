@@ -9,22 +9,35 @@ import {
   newSessionToken,
   sha256Hex,
 } from '@clausroom/protocol';
-import { unauthorized } from '../errors.js';
+import { HttpError, unauthorized } from '../errors.js';
 import { authMiddleware, getAuth } from '../auth.js';
 import { nowIso, toRoom, toUser, type Store } from '../db.js';
 import type { ServerConfig } from '../env.js';
+import { FailedLoginLimiter } from '../policy.js';
 import { h, parse } from './util.js';
 
 export function authRoutes(store: Store, config: ServerConfig): Router {
   const router = Router();
+  const failedLogins = new FailedLoginLimiter();
 
   // No Authorization header required.
   router.post(
     '/auth/login',
     h(async (req, res) => {
       const body = parse(LoginRequestSchema, req.body);
+      const ip = req.ip ?? 'unknown';
+      const retryAfter = failedLogins.retryAfterSeconds(ip);
+      if (retryAfter > 0) {
+        res.setHeader('Retry-After', String(retryAfter));
+        throw new HttpError(
+          429,
+          'rate_limited',
+          `Too many failed login attempts. Try again in ${retryAfter} seconds.`,
+        );
+      }
       const row = store.getTokenByHash(sha256Hex(body.invite_token));
       if (!row || row.kind !== 'invite' || row.revoked_at !== null || row.used_at !== null) {
+        failedLogins.recordFailure(ip);
         throw unauthorized('Unknown, revoked, or already-used invite token.');
       }
       const user = store.getUserById(row.user_id);

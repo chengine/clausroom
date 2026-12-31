@@ -105,7 +105,7 @@ function optionalNumber(value: unknown): number | undefined {
 // ---------------------------------------------------------------------------
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   token?: string | null;
   body?: unknown;
 }
@@ -397,6 +397,15 @@ export async function provisionMyAgent(
 export interface RotateTokenResult {
   invite_token?: string;
   bridge_token?: string;
+}
+
+/** Remove a participant, and any agents they own, from the room (owner only). */
+export async function removeParticipant(
+  token: string,
+  roomId: string,
+  userId: string,
+): Promise<void> {
+  await request(`/api/rooms/${roomId}/participants/${userId}`, { method: 'DELETE', token });
 }
 
 export async function rotateParticipantToken(

@@ -143,6 +143,7 @@ function main(): void {
 
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', config.trustProxy);
 
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true });
@@ -156,7 +157,7 @@ function main(): void {
   // Everything else under /api requires a session or bridge token.
   app.use('/api', authMiddleware(store, config.sessionTtlDays));
   app.use('/api', roomRoutes(store, config, hub));
-  app.use('/api', participantRoutes(store));
+  app.use('/api', participantRoutes(store, hub));
   app.use('/api', myAgentRoutes(store, hub, config));
   app.use('/api', pauseRoutes(store, hub, config));
   app.use('/api', summaryRoutes(store, hub, config));

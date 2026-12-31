@@ -175,7 +175,12 @@ export function effectiveRoomSettings(row: RoomRow, config: ServerConfig): RoomE
   return {
     max_auto_turns: row.max_auto_turns ?? config.maxAutoTurns,
     retention_days: row.retention_days ?? config.artifactRetentionDays,
-    storage_bytes: row.storage_bytes ?? config.roomStorageBytes,
+    // Capped here as well as in PATCH, so overrides stored before the ceiling
+    // existed (or before it was lowered) cannot exceed it.
+    storage_bytes: Math.min(
+      row.storage_bytes ?? config.roomStorageBytes,
+      config.maxRoomStorageBytes,
+    ),
   };
 }
 
@@ -676,6 +681,35 @@ export class Store {
         created_at: r.u_created_at,
       },
     }));
+  }
+
+  removeParticipant(roomId: string, userId: string): void {
+    this.db
+      .prepare('DELETE FROM room_participants WHERE room_id = ? AND user_id = ?')
+      .run(roomId, userId);
+  }
+
+  /** True if the user is in any room that `ownerId` does not own. */
+  isInRoomNotOwnedBy(userId: string, ownerId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM room_participants p
+           WHERE p.user_id = ? AND NOT EXISTS (
+             SELECT 1 FROM room_participants o
+             WHERE o.room_id = p.room_id AND o.user_id = ? AND o.role = 'owner')
+           LIMIT 1`,
+        )
+        .get(userId, ownerId) !== undefined
+    );
+  }
+
+  isInAnyRoom(userId: string): boolean {
+    return (
+      this.db
+        .prepare('SELECT 1 FROM room_participants WHERE user_id = ? LIMIT 1')
+        .get(userId) !== undefined
+    );
   }
 
   setParticipantPaused(roomId: string, userId: string, paused: boolean): void {

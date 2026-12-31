@@ -455,7 +455,9 @@ From the spec's access-boundary table (`docs/SECURITY.md` and
 - **`401 unauthorized` at login?** Invite tokens are single-use and revocable. As
   room owner, mint a fresh one:
   `POST /api/rooms/<id>/participants/<userId>/token` (also available in the UI).
-  Rotation revokes all of that user's previous tokens for the room.
+  Rotation revokes all of that user's previous tokens. If it returns
+  `409 conflict`, that person also has rooms you do not own: remove them from the
+  room and add them again instead.
 - **Bridge gets `403 forbidden`?** Bridge tokens are bound to one room — check
   `room_id` in `~/.clausroom/bridge.toml` and that `AGENT_ROOM_BRIDGE_TOKEN`
   holds the right `arbt_` token.

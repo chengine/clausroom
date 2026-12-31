@@ -2086,6 +2086,157 @@ async function main() {
         store.stop();
       }
     });
+
+    // -- security: identity isolation, revocation, limits (own server) --------
+    let sec = null; // { base, port, host, room }
+    const secApi = (method, apiPath, token, json) => api(method, apiPath, { base: sec.base, token, json });
+    const secGuest = async (name) => {
+      const added = expectStatus(
+        await secApi('POST', `/api/rooms/${sec.room}/participants`, sec.host, {
+          display_name: name,
+          kind: 'human',
+          role: 'human',
+        }),
+        201,
+        `add ${name}`,
+      ).data;
+      const login = expectStatus(
+        await secApi('POST', '/api/auth/login', undefined, { invite_token: added.invite_token }),
+        200,
+        `${name} login`,
+      ).data;
+      return { id: login.user.id, token: login.session_token };
+    };
+    const secSocket = async (roomId, token) => {
+      const probe = await WsProbe.connect(`ws://127.0.0.1:${sec.port}/ws?room_id=${roomId}&token=${token}`);
+      probes.push(probe);
+      await probe.waitFor((f) => f.type === 'hello', 10_000, 'hello');
+      return probe;
+    };
+    const waitClosed = async (probe, code, label) => {
+      for (let i = 0; i < 100 && probe.closed === null; i += 1) await sleep(50);
+      assertEq(probe.closed, code, label);
+    };
+    const secSay = async (roomId, token) =>
+      expectStatus(
+        await secApi('POST', `/api/rooms/${roomId}/messages`, token, {
+          recipient_ids: [],
+          message_type: 'human_message',
+          body_markdown: 'hello',
+        }),
+        201,
+        'send message',
+      );
+
+    await step('security-revoked-sockets', async () => {
+      const dir = path.join(tmpRoot, 'security-server');
+      const srv = await spawnServerProc(
+        {
+          AGENT_ROOM_DB: path.join(dir, 'db.sqlite'),
+          AGENT_ROOM_ARTIFACT_DIR: path.join(dir, 'artifacts'),
+          AGENT_ROOM_MAX_ROOM_STORAGE_BYTES: '2000000000',
+        },
+        'security-server',
+      );
+      extraProcs.push(srv.proc);
+      sec = { base: `http://127.0.0.1:${srv.port}`, port: srv.port };
+      sec.host = expectStatus(
+        await secApi('POST', '/api/auth/login', undefined, { invite_token: srv.invite }),
+        200,
+        'host login',
+      ).data.session_token;
+      sec.room = expectStatus(await secApi('POST', '/api/rooms', sec.host, { name: 'Shared' }), 201, 'room').data.room.id;
+
+      // Someone who is only in the caller's rooms can still get a fresh invite,
+      // and their old sockets stop receiving straight away.
+      const guest = await secGuest('Solo Guest');
+      const agent = expectStatus(await secApi('POST', `/api/rooms/${sec.room}/my-agent`, guest.token, {}), 200, 'agent').data;
+      const guestSocket = await secSocket(sec.room, guest.token);
+      const agentSocket = await secSocket(sec.room, agent.bridge_token);
+      expectStatus(await secApi('POST', `/api/rooms/${sec.room}/participants/${guest.id}/token`, sec.host), 200, 'rotate guest');
+      expectStatus(
+        await secApi('POST', `/api/rooms/${sec.room}/participants/${agent.participant.user_id}/token`, sec.host),
+        200,
+        'rotate agent',
+      );
+      await secSay(sec.room, sec.host);
+      await waitClosed(guestSocket, 4001, 'guest socket closed on rotate');
+      await waitClosed(agentSocket, 4001, 'agent socket closed on rotate');
+      for (const s of [guestSocket, agentSocket]) {
+        assert(!s.frames.some((f) => f.type === 'message_created'), 'revoked socket received a later message');
+      }
+    });
+
+    await step('security-no-identity-takeover', async () => {
+      const guest = await secGuest('Guest With Own Room');
+      const own = expectStatus(await secApi('POST', '/api/rooms', guest.token, { name: 'Private' }), 201, 'own room').data.room.id;
+      const refused = expectError(
+        await secApi('POST', `/api/rooms/${sec.room}/participants/${guest.id}/token`, sec.host),
+        409,
+        'conflict',
+        'host reissues login of a guest with their own room',
+      );
+      assert(!JSON.stringify(refused.data).includes('arit_'), 'refusal leaked an invite');
+      expectStatus(await secApi('GET', `/api/rooms/${own}`, guest.token), 200, 'guest session survives the refusal');
+
+      // The owner can still cut them (and their agent) off from the shared room.
+      const agent = expectStatus(await secApi('POST', `/api/rooms/${sec.room}/my-agent`, guest.token, {}), 200, 'agent').data;
+      const hostSocket = await secSocket(sec.room, sec.host);
+      const sharedSocket = await secSocket(sec.room, guest.token);
+      const agentSocket = await secSocket(sec.room, agent.bridge_token);
+      const ownSocket = await secSocket(own, guest.token);
+      expectStatus(await secApi('DELETE', `/api/rooms/${sec.room}/participants/${guest.id}`, sec.host), 200, 'remove guest');
+      await secSay(sec.room, sec.host);
+      await waitClosed(sharedSocket, 4003, 'removed guest socket');
+      await waitClosed(agentSocket, 4003, 'removed agent socket');
+      for (const s of [sharedSocket, agentSocket]) {
+        assert(!s.frames.some((f) => f.type === 'message_created'), 'removed socket received a later message');
+      }
+      for (const id of [guest.id, agent.participant.user_id]) {
+        await hostSocket.waitFor((f) => f.type === 'participant_removed' && f.user_id === id, 5000, 'participant_removed');
+      }
+      expectError(await secApi('GET', `/api/rooms/${sec.room}`, guest.token), 404, 'not_found', 'guest after removal');
+      expectError(await secApi('GET', '/api/me', agent.bridge_token), 401, 'unauthorized', 'agent token after removal');
+
+      // Their own room is untouched, and still delivers live messages.
+      await secSay(own, guest.token);
+      await ownSocket.waitFor((f) => f.type === 'message_created', 5000, 'own room still live');
+
+      // A person with no other room loses their login entirely.
+      const solo = await secGuest('Solo Removed');
+      expectError(
+        await secApi('DELETE', `/api/rooms/${sec.room}/participants/${solo.id}`, solo.token),
+        403,
+        'forbidden',
+        'non-owner removes a participant',
+      );
+      expectStatus(await secApi('DELETE', `/api/rooms/${sec.room}/participants/${solo.id}`, sec.host), 200, 'remove solo');
+      expectError(await secApi('GET', '/api/me', solo.token), 401, 'unauthorized', 'solo session after removal');
+    });
+
+    await step('security-quota-ceiling', async () => {
+      const patch = (storage_bytes) =>
+        secApi('PATCH', `/api/rooms/${sec.room}/settings`, sec.host, { storage_bytes });
+      expectStatus(await patch(2_000_000_000), 200, 'quota at the ceiling');
+      expectError(await patch(2_000_000_001), 422, 'validation', 'quota above the ceiling');
+    });
+
+    await step('security-login-limit', async () => {
+      // The proxy on loopback supplies the client IP, so clients are limited separately.
+      const attempt = (ip, invite_token) =>
+        api('POST', '/api/auth/login', {
+          base: sec.base,
+          headers: { 'x-forwarded-for': ip },
+          json: { invite_token },
+        });
+      const wrong = `arit_${'0'.repeat(32)}`;
+      for (let i = 0; i < 20; i += 1) expectError(await attempt('203.0.113.1', wrong), 401, 'unauthorized', `wrong login ${i}`);
+      const limited = expectError(await attempt('203.0.113.1', wrong), 429, 'rate_limited', 'login 21');
+      assert(Number(limited.headers.get('retry-after')) > 0, 'Retry-After header');
+      // A spoofed left-most hop must not get around the limit.
+      expectError(await attempt('198.51.100.9, 203.0.113.1', wrong), 429, 'rate_limited', 'spoofed hop');
+      expectError(await attempt('203.0.113.2', wrong), 401, 'unauthorized', 'another client is unaffected');
+    });
   } catch (err) {
     if (!(err instanceof AbortRun)) {
       console.error('unexpected harness error:', err);

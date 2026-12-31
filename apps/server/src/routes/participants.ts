@@ -1,6 +1,7 @@
 /**
  * POST /api/rooms/:id/participants               — add a participant (owner only).
  * POST /api/rooms/:id/participants/:userId/token — rotate a participant's token (owner only).
+ * DELETE /api/rooms/:id/participants/:userId     — remove a participant (owner only).
  *
  * Raw tokens appear exactly once: in these responses.
  */
@@ -12,12 +13,13 @@ import {
   newInviteToken,
   sha256Hex,
 } from '@clausroom/protocol';
-import { forbidden, notFound, validation } from '../errors.js';
+import { conflict, forbidden, notFound, validation } from '../errors.js';
 import { getAuth, getRoomCtx, roomGuard } from '../auth.js';
 import { nowIso, toParticipant, type Store, type TokenRow } from '../db.js';
+import type { WsHub } from '../ws.js';
 import { h, parse } from './util.js';
 
-export function participantRoutes(store: Store): Router {
+export function participantRoutes(store: Store, hub: WsHub): Router {
   const router = Router();
 
   router.post(
@@ -106,6 +108,13 @@ export function participantRoutes(store: Store): Router {
 
       const now = nowIso();
       if (targetUser.kind === 'human') {
+        // An invite logs in as the whole identity, not just into this room, so
+        // it must never open a room the caller does not already own.
+        if (targetUser.id !== caller.user_id && store.isInRoomNotOwnedBy(targetUser.id, caller.user_id)) {
+          throw conflict(
+            "This person also belongs to rooms you do not own, so you cannot reissue their login. To cut off their access here, remove them from this room; to let them back in, add them again as a new participant.",
+          );
+        }
         const rawToken = newInviteToken();
         store.transaction(() => {
           store.revokeHumanTokens(targetUser.id, now);
@@ -122,6 +131,7 @@ export function participantRoutes(store: Store): Router {
             revoked_at: null,
           });
         });
+        hub.disconnectUser(targetUser.id, null, 4001, 'token revoked');
         res.status(200).json({ invite_token: rawToken });
       } else {
         const rawToken = newBridgeToken();
@@ -140,8 +150,49 @@ export function participantRoutes(store: Store): Router {
             revoked_at: null,
           });
         });
+        hub.disconnectUser(targetUser.id, room.id, 4001, 'token revoked');
         res.status(200).json({ bridge_token: rawToken });
       }
+    }),
+  );
+
+  router.delete(
+    '/rooms/:id/participants/:userId',
+    roomGuard(store),
+    h(async (req, res) => {
+      const { room, participant: caller } = getRoomCtx(req);
+      if (caller.role !== 'owner') {
+        throw forbidden('Only the room owner can remove participants.');
+      }
+      const targetUserId = req.params.userId;
+      if (targetUserId === caller.user_id) {
+        throw validation('The room owner cannot be removed.');
+      }
+      const everyone = store.listParticipants(room.id);
+      const target = everyone.find(({ user }) => user.id === targetUserId);
+      if (!target) throw notFound('No such participant in this room.');
+
+      // A person's agents leave with them: nobody else can review their approvals.
+      const removed = everyone.filter(
+        ({ user }) => user.id === target.user.id || user.owner_user_id === target.user.id,
+      );
+      const now = nowIso();
+      store.transaction(() => {
+        for (const { user } of removed) {
+          store.removeParticipant(room.id, user.id);
+          if (user.kind === 'agent') {
+            store.revokeBridgeTokens(user.id, room.id, now);
+          } else if (!store.isInAnyRoom(user.id)) {
+            // Their login has no other use; keep it alive only for other rooms.
+            store.revokeHumanTokens(user.id, now);
+          }
+        }
+      });
+      for (const { user } of removed) {
+        hub.disconnectUser(user.id, room.id, 4003, 'removed from this room');
+        hub.broadcast(room.id, { type: 'participant_removed', user_id: user.id });
+      }
+      res.status(200).json({ removed_user_ids: removed.map(({ user }) => user.id) });
     }),
   );
 

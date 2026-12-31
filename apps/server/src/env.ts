@@ -32,6 +32,13 @@ const EnvSchema = z.object({
     .int()
     .positive()
     .default(DEFAULTS.ROOM_STORAGE_BYTES),
+  AGENT_ROOM_MAX_ROOM_STORAGE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(DEFAULTS.MAX_ROOM_STORAGE_BYTES),
+  /** Express `trust proxy`: 'off', a hop count, or a list of trusted addresses. */
+  AGENT_ROOM_TRUST_PROXY: z.string().min(1).default('loopback'),
   /** Float days for the session-token sliding expiry (docs/API-CONTRACT.md §1). */
   AGENT_ROOM_SESSION_TTL_DAYS: z.coerce.number().positive().default(DEFAULTS.SESSION_TTL_DAYS),
   AGENT_ROOM_MAX_AUTO_TURNS: z.coerce.number().int().positive().default(DEFAULTS.MAX_AUTO_TURNS),
@@ -50,11 +57,20 @@ export interface ServerConfig {
   artifactRetentionDays: number | null;
   /** Per-room quota on the sum of non-deleted artifact size_bytes. */
   roomStorageBytes: number;
+  /** Ceiling on any room's effective quota (never below roomStorageBytes). */
+  maxRoomStorageBytes: number;
+  /** Which proxies may supply X-Forwarded-*; decides the client IP for login limits. */
+  trustProxy: string | number | false;
   /** Session-token sliding expiry in float days. */
   sessionTtlDays: number;
   maxAutoTurns: number;
   webDist: string | undefined;
   publicBaseUrl: string | undefined;
+}
+
+function parseTrustProxy(value: string): string | number | false {
+  if (value === 'off') return false;
+  return /^\d+$/.test(value) ? Number(value) : value;
 }
 
 /** Parse process.env (empty strings are treated as unset). */
@@ -81,6 +97,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServerConfig {
     requireApprovalBytes: e.AGENT_ROOM_REQUIRE_APPROVAL_BYTES,
     artifactRetentionDays: retention === 'off' || retention < 0 ? null : retention,
     roomStorageBytes: e.AGENT_ROOM_ROOM_STORAGE_BYTES,
+    maxRoomStorageBytes: Math.max(
+      e.AGENT_ROOM_MAX_ROOM_STORAGE_BYTES,
+      e.AGENT_ROOM_ROOM_STORAGE_BYTES,
+    ),
+    trustProxy: parseTrustProxy(e.AGENT_ROOM_TRUST_PROXY),
     sessionTtlDays: e.AGENT_ROOM_SESSION_TTL_DAYS,
     maxAutoTurns: e.AGENT_ROOM_MAX_AUTO_TURNS,
     webDist: e.AGENT_ROOM_WEB_DIST,

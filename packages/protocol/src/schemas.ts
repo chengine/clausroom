@@ -399,6 +399,12 @@ export const WsParticipantUpdatedFrameSchema = z.object({
 });
 export type WsParticipantUpdatedFrame = z.infer<typeof WsParticipantUpdatedFrameSchema>;
 
+export const WsParticipantRemovedFrameSchema = z.object({
+  type: z.literal('participant_removed'),
+  user_id: z.string(),
+});
+export type WsParticipantRemovedFrame = z.infer<typeof WsParticipantRemovedFrameSchema>;
+
 export const WsRoomUpdatedFrameSchema = z.object({
   type: z.literal('room_updated'),
   room: RoomSchema,
@@ -444,6 +450,7 @@ export const WsServerFrameSchema = z.discriminatedUnion('type', [
   WsApprovalCreatedFrameSchema,
   WsApprovalResolvedFrameSchema,
   WsParticipantUpdatedFrameSchema,
+  WsParticipantRemovedFrameSchema,
   WsRoomUpdatedFrameSchema,
   WsPresenceFrameSchema,
   WsActivityFrameSchema,

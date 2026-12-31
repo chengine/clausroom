@@ -24,6 +24,7 @@ interface OwnerDrawerProps {
   nameOf: (userId: string) => string;
   onAddParticipant: (body: AddParticipantRequest) => Promise<AddParticipantResult>;
   onRotateToken: (userId: string) => Promise<RotateTokenResult>;
+  onRemoveParticipant: (userId: string) => Promise<void>;
 }
 
 interface MintedToken {
@@ -45,6 +46,7 @@ export function OwnerDrawer({
   nameOf,
   onAddParticipant,
   onRotateToken,
+  onRemoveParticipant,
 }: OwnerDrawerProps) {
   const [displayName, setDisplayName] = useState('');
   const [kind, setKind] = useState<'human' | 'agent'>('agent');
@@ -118,6 +120,27 @@ export function OwnerDrawer({
           ownerHumanName: p.user.owner_user_id ? nameOf(p.user.owner_user_id) : p.user.display_name,
         });
       }
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setRotateBusy(null);
+    }
+  }
+
+  async function remove(p: Participant) {
+    if (rotateBusy) return;
+    const agents = participants.some((a) => a.user.owner_user_id === p.user_id);
+    if (
+      !window.confirm(
+        `Remove ${p.user.display_name}${agents ? ' and their agents' : ''} from this room? They lose access immediately. Their messages stay.`,
+      )
+    ) {
+      return;
+    }
+    setRotateBusy(p.user_id);
+    setError(null);
+    try {
+      await onRemoveParticipant(p.user_id);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -212,7 +235,7 @@ export function OwnerDrawer({
         </section>
 
         <section className="drawer__section">
-          <h3 className="drawer__subtitle">Tokens</h3>
+          <h3 className="drawer__subtitle">Participants</h3>
           <p className="sidebar__hint">
             Raw tokens are shown exactly once. Regenerating revokes every previous token for that
             participant.
@@ -233,7 +256,15 @@ export function OwnerDrawer({
                     onClick={() => void rotate(p)}
                   >
                     <RefreshIcon size={13} />
-                    {rotateBusy === p.user_id ? 'Rotating…' : 'Regenerate token'}
+                    {rotateBusy === p.user_id ? 'Working…' : 'Regenerate token'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    disabled={rotateBusy !== null}
+                    onClick={() => void remove(p)}
+                  >
+                    <XIcon size={13} /> Remove
                   </button>
                 </li>
               ))}

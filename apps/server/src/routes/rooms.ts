@@ -9,7 +9,7 @@ import {
   RoomSettingsPatchRequestSchema,
   genId,
 } from '@clausroom/protocol';
-import { forbidden, notFound } from '../errors.js';
+import { forbidden, notFound, validation } from '../errors.js';
 import { getAuth, getRoomCtx, roomGuard } from '../auth.js';
 import {
   effectiveRoomSettings,
@@ -100,6 +100,11 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
       // storage_bytes int > 0; explicit null clears) -> 422 on failure. Omitted
       // fields are left unchanged; an empty body {} is a valid no-op.
       const patch = parse(RoomSettingsPatchRequestSchema, req.body);
+      if ((patch.storage_bytes ?? 0) > config.maxRoomStorageBytes) {
+        throw validation(
+          `storage_bytes must be at most ${config.maxRoomStorageBytes}, the limit set by this server's operator.`,
+        );
+      }
       store.updateRoomSettings(room.id, patch);
       const updated = store.getRoom(room.id);
       if (!updated) throw notFound('Room not found.');

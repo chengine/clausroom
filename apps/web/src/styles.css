@@ -2324,13 +2324,14 @@ select.input {
 
 .rotate-list__row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: var(--s1);
 }
 
 .rotate-list__who {
   display: inline-flex;
+  flex: 1 0 100%; /* own line, so long names stay distinguishable */
   align-items: center;
   gap: 7px;
   font-size: 13px;

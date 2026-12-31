@@ -99,6 +99,41 @@ export function countTrailingAgentRun(store: Store, roomId: string): number {
 }
 
 /**
+ * Fixed-window limiter for failed logins, keyed by client IP. Successful logins
+ * are never counted.
+ */
+export class FailedLoginLimiter {
+  private readonly windows = new Map<string, { count: number; resetAt: number }>();
+
+  constructor(
+    private readonly max: number = DEFAULTS.FAILED_LOGINS_PER_MIN,
+    private readonly windowMs = 60_000,
+  ) {}
+
+  /** Seconds until this IP may try again, or 0 if it may try now. */
+  retryAfterSeconds(ip: string, now = Date.now()): number {
+    const window = this.windows.get(ip);
+    if (!window || window.resetAt <= now || window.count < this.max) return 0;
+    return Math.ceil((window.resetAt - now) / 1000);
+  }
+
+  recordFailure(ip: string, now = Date.now()): void {
+    const window = this.windows.get(ip);
+    if (window && window.resetAt > now) {
+      window.count += 1;
+      return;
+    }
+    // Entries are inserted in resetAt order, so expired ones are at the front.
+    for (const [key, old] of this.windows) {
+      if (old.resetAt > now) break;
+      this.windows.delete(key);
+    }
+    this.windows.delete(ip);
+    this.windows.set(ip, { count: 1, resetAt: now + this.windowMs });
+  }
+}
+
+/**
  * Per-user sliding-window rate limiter for accepted messages
  * (DEFAULTS.MESSAGE_RATE_PER_MIN per trailing 60 s).
  */

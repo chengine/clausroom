@@ -78,6 +78,7 @@ type Action =
   | { type: 'load_error'; error: string }
   | { type: 'room'; room: Room }
   | { type: 'participant'; participant: Participant }
+  | { type: 'participant_removed'; userId: string }
   | { type: 'participants'; participants: Participant[] }
   | { type: 'presence'; onlineUserIds: string[] }
   | { type: 'activity'; userId: string; state: ActivityState }
@@ -117,6 +118,11 @@ function reducer(state: RoomState, action: Action): RoomState {
           : [...state.participants, action.participant],
       };
     }
+    case 'participant_removed':
+      return {
+        ...state,
+        participants: state.participants.filter((p) => p.user_id !== action.userId),
+      };
     case 'participants':
       return { ...state, participants: action.participants };
     case 'presence':
@@ -188,6 +194,7 @@ export interface RoomActions {
   respondApproval: (approvalId: string, decision: 'approved' | 'denied') => Promise<void>;
   addParticipant: (body: AddParticipantRequest) => Promise<api.AddParticipantResult>;
   rotateToken: (userId: string) => Promise<api.RotateTokenResult>;
+  removeParticipant: (userId: string) => Promise<void>;
   /** Self-service: create/reconnect the caller's own agent, minting its bridge token. */
   provisionMyAgent: (agentName?: string) => Promise<MyAgentResponse>;
   exportTranscript: () => Promise<void>;
@@ -293,6 +300,9 @@ export function useRoomState(
           break;
         case 'participant_updated':
           dispatch({ type: 'participant', participant: frame.participant });
+          break;
+        case 'participant_removed':
+          dispatch({ type: 'participant_removed', userId: frame.user_id });
           break;
         case 'room_updated':
           dispatch({ type: 'room', room: frame.room });
@@ -452,6 +462,13 @@ export function useRoomState(
     [guard, token, roomId],
   );
 
+  // The roster updates from the participant_removed frames, which also cover
+  // any agents removed along with their owner.
+  const removeParticipant = useCallback(
+    (userId: string) => guard(api.removeParticipant(token, roomId, userId)),
+    [guard, token, roomId],
+  );
+
   const provisionMyAgent = useCallback(
     async (agentName?: string) => {
       const result = await guard(api.provisionMyAgent(token, roomId, agentName));
@@ -484,6 +501,7 @@ export function useRoomState(
       respondApproval,
       addParticipant,
       rotateToken,
+      removeParticipant,
       provisionMyAgent,
       exportTranscript,
       downloadArtifact,

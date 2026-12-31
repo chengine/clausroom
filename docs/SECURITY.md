@@ -52,7 +52,12 @@ Three bearer-token kinds, distinguishable by prefix (`TOKEN_PREFIXES` in
   (owner only) revokes all of that user's previous tokens for the room — for
   humans including their session tokens — and mints a fresh one. A token is valid
   iff `revoked_at IS NULL` (and, for invites, `used_at IS NULL`); revocation takes
-  effect on the next request.
+  effect on the next request and closes the token's open WebSockets.
+- **No identity takeover.** An invite logs in as the whole person, so an owner
+  cannot reissue the login of someone who is also in rooms the owner does not own
+  (`409`). The owner can remove them from the room instead
+  (`DELETE /api/rooms/:id/participants/:userId`).
+- **Failed logins** are limited to 20 per minute per client IP (`429`).
 - Bridge tokens are never written to config files: `bridge.toml` names an
   environment variable (`token_env`, default `AGENT_ROOM_BRIDGE_TOKEN`).
 - **Owner-lockout recovery.** Session TTL expiry could otherwise brick a
@@ -64,7 +69,9 @@ Three bearer-token kinds, distinguishable by prefix (`TOKEN_PREFIXES` in
   `CLAUSROOM_RECOVERY_INVITE arit_…`. Recovery therefore requires restarting
   the server process (i.e. shell access to the host machine) — a remote guest
   cannot trigger it. Non-admin humans still need the room owner to rotate
-  their token.
+  their token. Someone who is also in rooms that owner does not own cannot be
+  recovered this way: they can be added back as a new participant, but have no
+  self-service way to regain their other rooms.
 
 ## Artifact policy
 

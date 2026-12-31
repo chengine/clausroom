@@ -80,6 +80,13 @@ export const DEFAULTS = {
   ARTIFACT_RETENTION_DAYS: 30,
   /** AGENT_ROOM_ROOM_STORAGE_BYTES — per-room artifact storage quota (1 GiB). */
   ROOM_STORAGE_BYTES: 1073741824,
+  /**
+   * AGENT_ROOM_MAX_ROOM_STORAGE_BYTES — server-wide ceiling on the per-room
+   * storage quota an owner can set (10 GiB).
+   */
+  MAX_ROOM_STORAGE_BYTES: 10737418240,
+  /** Failed logins allowed per client IP per minute before 429 rate_limited. */
+  FAILED_LOGINS_PER_MIN: 20,
   /** AGENT_ROOM_SESSION_TTL_DAYS — session-token sliding expiry in days (float). */
   SESSION_TTL_DAYS: 30,
   /** Max characters in Room.summary_markdown. */

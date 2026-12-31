@@ -417,6 +417,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         nameOf={nameOf}
         onAddParticipant={actions.addParticipant}
         onRotateToken={actions.rotateToken}
+        onRemoveParticipant={actions.removeParticipant}
       />
 
       <RoomSettings

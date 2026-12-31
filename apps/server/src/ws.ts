@@ -82,6 +82,22 @@ export class WsHub {
     return [...new Set([...conns].map((c) => c.userId))];
   }
 
+  /**
+   * Close a user's open sockets after their access was revoked, in one room or
+   * (roomId null) everywhere. They leave the room synchronously, so no later
+   * broadcast can reach them even while the close handshake is in flight.
+   */
+  disconnectUser(userId: string, roomId: string | null, code: 4001 | 4003, reason: string): void {
+    const rooms = roomId === null ? [...this.rooms.values()] : [this.rooms.get(roomId)];
+    for (const conns of rooms) {
+      for (const conn of [...(conns ?? [])]) {
+        if (conn.userId !== userId) continue;
+        this.unregister(conn);
+        conn.ws.close(code, reason);
+      }
+    }
+  }
+
   close(): void {
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
@@ -185,6 +201,8 @@ export class WsHub {
   }
 
   private onClientFrame(conn: Conn, data: unknown): void {
+    // A disconnected user's frames can still arrive during the close handshake.
+    if (conn.ws.readyState !== WebSocket.OPEN) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(String(data));
