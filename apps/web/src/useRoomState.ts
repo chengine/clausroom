@@ -195,6 +195,9 @@ export interface RoomActions {
   addParticipant: (body: AddParticipantRequest) => Promise<api.AddParticipantResult>;
   rotateToken: (userId: string) => Promise<api.RotateTokenResult>;
   removeParticipant: (userId: string) => Promise<void>;
+  createRoomInvite: () => Promise<{ room_invite: string; expires_at: string }>;
+  revokeRoomInvites: () => Promise<void>;
+  deleteRoom: () => Promise<void>;
   /** Self-service: create/reconnect the caller's own agent, minting its bridge token. */
   provisionMyAgent: (agentName?: string) => Promise<MyAgentResponse>;
   exportTranscript: () => Promise<void>;
@@ -469,6 +472,21 @@ export function useRoomState(
     [guard, token, roomId],
   );
 
+  const createRoomInvite = useCallback(
+    () => guard(api.createRoomInvite(token, roomId)),
+    [guard, token, roomId],
+  );
+
+  const revokeRoomInvites = useCallback(
+    () => guard(api.revokeRoomInvites(token, roomId)),
+    [guard, token, roomId],
+  );
+
+  const deleteRoom = useCallback(
+    () => guard(api.deleteRoom(token, roomId)),
+    [guard, token, roomId],
+  );
+
   const provisionMyAgent = useCallback(
     async (agentName?: string) => {
       const result = await guard(api.provisionMyAgent(token, roomId, agentName));
@@ -502,6 +520,9 @@ export function useRoomState(
       addParticipant,
       rotateToken,
       removeParticipant,
+      createRoomInvite,
+      revokeRoomInvites,
+      deleteRoom,
       provisionMyAgent,
       exportTranscript,
       downloadArtifact,

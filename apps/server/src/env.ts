@@ -44,7 +44,20 @@ const EnvSchema = z.object({
   AGENT_ROOM_MAX_AUTO_TURNS: z.coerce.number().int().positive().default(DEFAULTS.MAX_AUTO_TURNS),
   AGENT_ROOM_WEB_DIST: z.string().min(1).optional(),
   AGENT_ROOM_PUBLIC_BASE_URL: z.string().min(1).optional(),
+  AGENT_ROOM_GITHUB_CLIENT_ID: z.string().min(1).optional(),
+  AGENT_ROOM_GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
+  AGENT_ROOM_GITHUB_URL: z.string().url().default('https://github.com'),
+  AGENT_ROOM_GITHUB_API_URL: z.string().url().default('https://api.github.com'),
+  AGENT_ROOM_SIGNUPS: z.enum(['invited', 'open']).default('invited'),
+  AGENT_ROOM_SIGNUP_EMAILS: z.string().default(''),
 });
+
+export interface GithubConfig {
+  clientId: string;
+  clientSecret: string;
+  url: string;
+  apiUrl: string;
+}
 
 export interface ServerConfig {
   host: string;
@@ -66,6 +79,12 @@ export interface ServerConfig {
   maxAutoTurns: number;
   webDist: string | undefined;
   publicBaseUrl: string | undefined;
+  /** GitHub sign-in, or null when it is not configured. */
+  github: GithubConfig | null;
+  /** Who may create an account: anyone, or only invited people. */
+  signups: 'invited' | 'open';
+  /** Lowercased addresses that may sign up without a room link. */
+  signupEmails: ReadonlySet<string>;
 }
 
 function parseTrustProxy(value: string): string | number | false {
@@ -87,6 +106,15 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServerConfig {
     throw new Error(`Invalid AGENT_ROOM_* environment: ${issues}`);
   }
   const e = parsed.data;
+  const publicBaseUrl = e.AGENT_ROOM_PUBLIC_BASE_URL?.replace(/\/+$/, '');
+  const clientId = e.AGENT_ROOM_GITHUB_CLIENT_ID;
+  const clientSecret = e.AGENT_ROOM_GITHUB_CLIENT_SECRET;
+  if ((clientId === undefined) !== (clientSecret === undefined)) {
+    throw new Error('Set both AGENT_ROOM_GITHUB_CLIENT_ID and AGENT_ROOM_GITHUB_CLIENT_SECRET, or neither.');
+  }
+  if (clientId && !publicBaseUrl) {
+    throw new Error('GitHub sign-in needs AGENT_ROOM_PUBLIC_BASE_URL.');
+  }
   const retention = e.AGENT_ROOM_ARTIFACT_RETENTION_DAYS;
   return {
     host: e.AGENT_ROOM_HOST,
@@ -105,6 +133,21 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServerConfig {
     sessionTtlDays: e.AGENT_ROOM_SESSION_TTL_DAYS,
     maxAutoTurns: e.AGENT_ROOM_MAX_AUTO_TURNS,
     webDist: e.AGENT_ROOM_WEB_DIST,
-    publicBaseUrl: e.AGENT_ROOM_PUBLIC_BASE_URL,
+    publicBaseUrl,
+    github:
+      clientId && clientSecret
+        ? {
+            clientId,
+            clientSecret,
+            url: e.AGENT_ROOM_GITHUB_URL.replace(/\/+$/, ''),
+            apiUrl: e.AGENT_ROOM_GITHUB_API_URL.replace(/\/+$/, ''),
+          }
+        : null,
+    signups: e.AGENT_ROOM_SIGNUPS,
+    signupEmails: new Set(
+      e.AGENT_ROOM_SIGNUP_EMAILS.split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    ),
   };
 }

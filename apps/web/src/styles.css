@@ -2313,6 +2313,12 @@ select.input {
   color: var(--accent-soft);
 }
 
+.drawer__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
 .rotate-list {
   list-style: none;
   margin: 0;

@@ -230,6 +230,8 @@ export function artifactRoutes(store: Store, hub: WsHub, config: ServerConfig): 
         let message;
         try {
           message = store.transaction(() => {
+            // A long upload can outlive the uploader's access, or the room.
+            if (!store.getParticipant(room.id, auth.user.id)) throw notFound('Room not found.');
             // Sum of non-deleted artifact bytes, computed inside the insert
             // transaction so concurrent uploads cannot both squeeze under.
             const used = store.sumActiveArtifactBytes(room.id);

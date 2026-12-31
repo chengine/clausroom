@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -2236,6 +2237,189 @@ async function main() {
       // A spoofed left-most hop must not get around the limit.
       expectError(await attempt('198.51.100.9, 203.0.113.1', wrong), 429, 'rate_limited', 'spoofed hop');
       expectError(await attempt('203.0.113.2', wrong), 401, 'unauthorized', 'another client is unaffected');
+    });
+
+    await step('accounts', async () => {
+      // A stand-in for GitHub: each code names the profile to return.
+      const people = {
+        ann: { id: 1, login: 'ann', name: 'Ann', emails: ['ann@example.com'] },
+        bob: { id: 2, login: 'bob', name: null, emails: ['bob@example.com'] },
+      };
+      let challenge = '';
+      const gh = http.createServer((req, res) => {
+        const reply = (body) => {
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify(body));
+        };
+        const who = people[(req.headers.authorization ?? '').replace('Bearer ', '')];
+        if (req.url === '/user') return reply({ id: who.id, login: who.login, name: who.name });
+        if (req.url === '/user/emails') {
+          return reply([
+            ...who.emails.map((email) => ({ email, primary: true, verified: true })),
+            { email: 'boss@example.com', primary: false, verified: false },
+          ]);
+        }
+        let raw = '';
+        req.on('data', (d) => (raw += d));
+        req.on('end', () => {
+          const body = JSON.parse(raw);
+          const pkce = createHash('sha256').update(body.code_verifier).digest('base64url');
+          reply(people[body.code] && pkce === challenge ? { access_token: body.code } : { error: 'bad_verification_code' });
+        });
+      });
+      await new Promise((r) => gh.listen(0, '127.0.0.1', r));
+      const ghUrl = `http://127.0.0.1:${gh.address().port}`;
+      const dir = path.join(tmpRoot, 'accounts-server');
+      const srv = await spawnServerProc(
+        {
+          AGENT_ROOM_DB: path.join(dir, 'db.sqlite'),
+          AGENT_ROOM_ARTIFACT_DIR: path.join(dir, 'artifacts'),
+          AGENT_ROOM_PUBLIC_BASE_URL: 'https://rooms.example.com/',
+          AGENT_ROOM_GITHUB_CLIENT_ID: 'id',
+          AGENT_ROOM_GITHUB_CLIENT_SECRET: 'secret',
+          AGENT_ROOM_GITHUB_URL: ghUrl,
+          AGENT_ROOM_GITHUB_API_URL: ghUrl,
+          AGENT_ROOM_SIGNUP_EMAILS: 'Ann@example.com, boss@example.com',
+        },
+        'accounts-server',
+      );
+      extraProcs.push(srv.proc);
+      try {
+        const base = `http://127.0.0.1:${srv.port}`;
+        const call = (method, apiPath, token, json) => api(method, apiPath, { base, token, json });
+        const signIn = async (code, roomInvite, { cookie: keepCookie = true, state } = {}) => {
+          const start = await call('POST', '/api/auth/github/start', undefined, roomInvite ? { room_invite: roomInvite } : {});
+          expectStatus(start, 200, 'start sign-in');
+          const url = new URL(start.data.url);
+          assertEq(url.searchParams.get('redirect_uri'), 'https://rooms.example.com/api/auth/github/callback', 'redirect_uri');
+          challenge = url.searchParams.get('code_challenge');
+          const setCookie = start.headers.get('set-cookie');
+          assert(/HttpOnly/.test(setCookie) && /Secure/.test(setCookie) && /SameSite=Lax/.test(setCookie), 'cookie flags');
+          const query = new URLSearchParams({ code, state: state ?? url.searchParams.get('state') });
+          const res = await fetch(`${base}/api/auth/github/callback?${query}`, {
+            redirect: 'manual',
+            headers: keepCookie ? { cookie: setCookie.split(';')[0] } : {},
+          });
+          assertEq(res.status, 303, 'callback redirects');
+          const to = new URL(res.headers.get('location'));
+          assertEq(to.origin + to.pathname, 'https://rooms.example.com/join', 'callback target');
+          return Object.fromEntries(new URLSearchParams(to.hash.slice(1)));
+        };
+
+        assertEq((await signIn('ann', undefined, { state: 'forged' })).e, 'failed', 'wrong state');
+        assertEq((await signIn('ann', undefined, { cookie: false })).e, 'failed', 'another browser');
+        assertEq((await signIn('nobody')).e, 'failed', 'bad code');
+        // Bob's only listed address is unverified, so it does not let him in.
+        assertEq((await signIn('bob')).e, 'not_invited', 'uninvited sign-up');
+
+        const ann = (await signIn('ann')).s;
+        const annId = expectStatus(await call('GET', '/api/me', ann), 200, 'ann').data.user.id;
+        const again = (await signIn('ann')).s;
+        assertEq((await call('GET', '/api/me', again)).data.user.id, annId, 'same account next time');
+        expectStatus(await call('POST', '/api/auth/logout', again), 200, 'log out');
+        expectError(await call('GET', '/api/me', again), 401, 'unauthorized', 'logged-out session');
+        expectStatus(await call('GET', '/api/me', ann), 200, 'other session survives');
+
+        const newRoom = async (name) =>
+          expectStatus(await call('POST', '/api/rooms', ann, { name }), 201, name).data.room.id;
+        const link = async (id) =>
+          expectStatus(await call('POST', `/api/rooms/${id}/invites`, ann, {}), 201, 'link').data.room_invite;
+        const r1 = await newRoom('One');
+        const invite = await link(r1);
+        const bobFlow = await signIn('bob', invite);
+        assertEq(bobFlow.r, invite, 'link handed back');
+        const bob = bobFlow.s;
+        expectError(await call('GET', `/api/rooms/${r1}`, bob), 404, 'not_found', 'not in the room yet');
+        const accept = (token, room_invite) => call('POST', '/api/invites/accept', token, { room_invite });
+        expectStatus(await accept(bob, invite), 200, 'accept');
+        expectStatus(await accept(bob, invite), 200, 'accept twice');
+        const members = expectStatus(await call('GET', `/api/rooms/${r1}`, ann), 200, 'room').data.participants;
+        assertEq(members.length, 2, 'joined once');
+        assertEq(members.find((m) => m.user_id !== annId).user.display_name, 'bob', 'falls back to login name');
+        expectError(await call('POST', `/api/rooms/${r1}/invites`, bob, {}), 403, 'forbidden', 'guest makes a link');
+        const bobId = (await call('GET', '/api/me', bob)).data.user.id;
+        expectError(
+          await call('POST', `/api/rooms/${r1}/participants/${bobId}/token`, ann),
+          409,
+          'conflict',
+          'owner reissues the login of an account',
+        );
+
+        // Removing someone also closes the links they could return through.
+        expectStatus(await call('DELETE', `/api/rooms/${r1}/participants/${bobId}`, ann), 200, 'remove bob');
+        expectError(await accept(bob, invite), 404, 'not_found', 'old link after removal');
+        expectStatus(await call('GET', '/api/me', bob), 200, 'account outlives the room');
+
+        // The token can travel as a WebSocket subprotocol instead of in the URL.
+        expectStatus(await accept(bob, await link(r1)), 200, 'rejoin');
+        const agent = expectStatus(await call('POST', `/api/rooms/${r1}/my-agent`, bob, {}), 200, 'agent').data;
+        const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws?room_id=${r1}`, ['clausroom', bob]);
+        const probe = new WsProbe(ws);
+        probes.push(probe);
+        await probe.waitFor((f) => f.type === 'hello', 10_000, 'hello');
+        assertEq(ws.protocol, 'clausroom', 'subprotocol');
+
+        // Deleting a room removes its rows, files and agents, and nothing else.
+        const file = multipartBody('note.txt', 'hello');
+        expectStatus(
+          await api('POST', `/api/rooms/${r1}/artifacts`, {
+            base,
+            token: bob,
+            body: file.body,
+            headers: { 'content-type': file.contentType },
+          }),
+          201,
+          'upload',
+        );
+        const first = expectStatus(
+          await call('POST', `/api/rooms/${r1}/messages`, bob, { message_type: 'human_message', body_markdown: 'a' }),
+          201,
+          'message',
+        ).data.message.id;
+        expectStatus(
+          await call('POST', `/api/rooms/${r1}/messages`, ann, {
+            message_type: 'human_message',
+            body_markdown: 'b',
+            reply_to_message_id: first,
+          }),
+          201,
+          'reply',
+        );
+        const r2 = await newRoom('Two');
+        expectStatus(await accept(bob, await link(r2)), 200, 'join two');
+        expectStatus(
+          await call('POST', `/api/rooms/${r2}/messages`, bob, { message_type: 'human_message', body_markdown: 'keep' }),
+          201,
+          'message in two',
+        );
+        expectError(await call('DELETE', `/api/rooms/${r1}`, bob), 403, 'forbidden', 'guest deletes room');
+        assert(fs.existsSync(path.join(dir, 'artifacts', r1)), 'files before');
+        expectStatus(await call('DELETE', `/api/rooms/${r1}`, ann), 200, 'delete room');
+        for (let i = 0; i < 100 && probe.closed === null; i += 1) await sleep(50);
+        assertEq(probe.closed, 4004, 'room sockets closed');
+        assert(!fs.existsSync(path.join(dir, 'artifacts', r1)), 'files gone');
+        expectError(await call('GET', '/api/me', agent.bridge_token), 401, 'unauthorized', 'agent of a deleted room');
+
+        // Deleting an account keeps its messages in other rooms, without the name.
+        expectStatus(await call('DELETE', '/api/me', bob), 200, 'delete bob');
+        expectError(await call('GET', '/api/me', bob), 401, 'unauthorized', 'deleted account');
+        const left = expectStatus(await call('GET', `/api/rooms/${r2}/messages`, ann), 200, 'messages').data.messages;
+        assertEq(left[0].sender.display_name, 'Deleted user', 'anonymous sender');
+        expectStatus(await call('DELETE', '/api/me', ann), 200, 'delete ann, with a room');
+        const db = new Database(path.join(dir, 'db.sqlite'), { readonly: true });
+        try {
+          const count = (table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+          for (const table of ['rooms', 'messages', 'artifacts', 'room_invites', 'identities', 'room_participants']) {
+            assertEq(count(table), 0, `${table} left behind`);
+          }
+          assertEq(db.prepare('SELECT COUNT(*) AS n FROM users WHERE email IS NOT NULL').get().n, 0, 'emails left behind');
+        } finally {
+          db.close();
+        }
+        assertEq((await signIn('ann')).s.startsWith('arst_'), true, 'can sign up again');
+      } finally {
+        gh.close();
+      }
     });
   } catch (err) {
     if (!(err instanceof AbortRun)) {

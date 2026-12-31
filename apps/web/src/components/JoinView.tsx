@@ -3,6 +3,7 @@ import { TOKEN_PREFIXES, type User } from '@clausroom/protocol';
 import * as api from '../api.js';
 import { getSessionToken, setSessionToken } from '../storage.js';
 import type { RoomMembership } from '../api.js';
+import { GithubButton } from './GithubButton.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import { Wordmark } from './Wordmark.js';
 
@@ -29,10 +30,32 @@ function landingRoom(rooms: RoomMembership[]): string | null {
  * fragment immediately, then routes into the caller's room. Two fragment shapes:
  * `#i=<arit_ invite>` (exchanged for a session at POST /api/auth/login) and
  * `#s=<arst_ session>` (stored directly; the first authenticated request
- * validates it). If both keys are present, `s` wins.
+ * validates it). If both keys are present, `s` wins. `#r=<arrl_ room link>` joins
+ * the signed-in account to a room, asking it to sign in first when needed; `#e=`
+ * reports a failed GitHub sign-in.
  */
+const SIGN_IN_ERRORS: Record<string, string> = {
+  cancelled: 'You cancelled the GitHub sign-in.',
+  not_invited:
+    'Clausroom is invite-only for now. Ask someone in a room to send you its link, then open that link to sign up.',
+};
+
 export function JoinView({ onJoined, onFallback }: JoinViewProps) {
   const [error, setError] = useState<string | null>(null);
+  /** A room link waiting for its reader to sign in. */
+  const [pendingLink, setPendingLink] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState(false);
+
+  async function signInForLink(link: string) {
+    setLeaving(true);
+    try {
+      await api.startGithubSignIn(link);
+    } catch (err) {
+      setLeaving(false);
+      setPendingLink(null);
+      setError(api.errorText(err));
+    }
+  }
   // StrictMode invokes effects twice in dev; without this guard a single-use
   // invite would be spent on the first run and rejected on the second.
   const startedRef = useRef(false);
@@ -53,9 +76,16 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
     const params = new URLSearchParams(rawHash);
     const invite = params.get('i')?.trim() ?? '';
     const session = params.get('s')?.trim() ?? '';
+    const link = params.get('r')?.trim() ?? '';
+    const failure = params.get('e');
 
     void (async () => {
       try {
+        if (failure) {
+          setError(SIGN_IN_ERRORS[failure] ?? 'GitHub sign-in did not work. Please try again.');
+          return;
+        }
+
         // `s` wins when both are present.
         if (session) {
           if (!session.startsWith(TOKEN_PREFIXES.session)) {
@@ -68,7 +98,13 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
           // request and validates the session token for us.
           const result = await api.me(session);
           setSessionToken(session);
-          onJoined(session, result.user, landingRoom(result.rooms));
+          if (link) {
+            const room = await api.acceptRoomInvite(session, link);
+            onJoined(session, result.user, room.id);
+            return;
+          }
+          // Signing in shows your rooms; a host's magic link has just one.
+          onJoined(session, result.user, result.rooms.length === 1 ? landingRoom(result.rooms) : null);
           return;
         }
 
@@ -89,6 +125,24 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
           } catch {
             onJoined(loginResult.session_token, loginResult.user, null);
           }
+          return;
+        }
+
+        if (link) {
+          const stored = getSessionToken();
+          if (stored) {
+            try {
+              const { user } = await api.me(stored);
+              const room = await api.acceptRoomInvite(stored, link);
+              onJoined(stored, user, room.id);
+              return;
+            } catch (err) {
+              if (!api.isUnauthorized(err)) throw err;
+              setSessionToken(null);
+            }
+          }
+          if ((await api.authConfig()).github) setPendingLink(link);
+          else setError('Sign in first, then open this link again.');
           return;
         }
 
@@ -120,6 +174,23 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  if (pendingLink) {
+    return (
+      <div className="login-screen">
+        <div className="login-card card">
+          <div className="login-card__brand">
+            <Wordmark size="lg" />
+            <p className="login-card__tag">You&rsquo;ve been invited to a room.</p>
+          </div>
+          <GithubButton busy={leaving} onClick={() => void signInForLink(pendingLink)} />
+        </div>
+        <p className="login-footnote">
+          Everyone in the room will see your name and what you and your agent post.
+        </p>
+      </div>
+    );
+  }
+
   if (!error) {
     return (
       <div className="boot-screen">
@@ -150,7 +221,6 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
           <ThemeToggle />
         </div>
       </div>
-      <p className="login-footnote">Join links are single-use — treat them as secrets.</p>
     </div>
   );
 }

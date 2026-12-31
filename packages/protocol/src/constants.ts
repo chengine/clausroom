@@ -14,6 +14,12 @@ export const TOKEN_PREFIXES = {
 } as const;
 export type TokenKind = keyof typeof TOKEN_PREFIXES;
 
+/**
+ * WebSocket subprotocol for clients that pass their token as the second offered
+ * subprotocol instead of in the query string.
+ */
+export const WS_SUBPROTOCOL = 'clausroom';
+
 /** Allowed values for Message.message_type. */
 export const MESSAGE_TYPES = [
   'human_message',
@@ -85,6 +91,9 @@ export const DEFAULTS = {
    * storage quota an owner can set (10 GiB).
    */
   MAX_ROOM_STORAGE_BYTES: 10737418240,
+  /** Shareable room links stop working after this many days or this many joins. */
+  ROOM_INVITE_TTL_DAYS: 7,
+  ROOM_INVITE_MAX_USES: 50,
   /** Failed logins allowed per client IP per minute before 429 rate_limited. */
   FAILED_LOGINS_PER_MIN: 20,
   /** AGENT_ROOM_SESSION_TTL_DAYS — session-token sliding expiry in days (float). */
@@ -125,7 +134,7 @@ export const SECRET_CONTENT_PATTERNS: readonly string[] = [
  * Regex SOURCE matching any raw clausroom bearer token (invite/session/bridge):
  * `ar(it|st|bt)_` + 32 lowercase hex chars. Compile with `new RegExp(src, 'g')`.
  */
-export const CLAUSROOM_TOKEN_PATTERN = 'ar(?:it|st|bt)_[0-9a-f]{32}';
+export const CLAUSROOM_TOKEN_PATTERN = 'ar(?:it|st|bt|rl)_[0-9a-f]{32}';
 
 /**
  * Redaction regex SOURCES applied by the server to `body_markdown` of every

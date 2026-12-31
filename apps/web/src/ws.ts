@@ -6,7 +6,7 @@
  * will not fix itself. On every (re)connect the server sends a `hello`
  * frame; the room state layer uses it to catch up missed messages via REST.
  */
-import { WsServerFrameSchema, type WsServerFrame } from '@clausroom/protocol';
+import { WS_SUBPROTOCOL, WsServerFrameSchema, type WsServerFrame } from '@clausroom/protocol';
 import { getServerBase } from './storage.js';
 
 export type ConnectionState = 'connecting' | 'online' | 'reconnecting' | 'denied' | 'stopped';
@@ -21,10 +21,10 @@ const MAX_DELAY_MS = 15_000;
 const PING_INTERVAL_MS = 25_000;
 const DENIED_CLOSE_CODES = new Set([4001, 4003, 4004]);
 
-function wsUrl(roomId: string, token: string): string {
+function wsUrl(roomId: string): string {
   const httpBase = getServerBase() || window.location.origin;
   const base = httpBase.replace(/^http/i, 'ws');
-  const params = new URLSearchParams({ room_id: roomId, token });
+  const params = new URLSearchParams({ room_id: roomId });
   return `${base}/ws?${params.toString()}`;
 }
 
@@ -75,7 +75,7 @@ export class RoomSocket {
 
     let ws: WebSocket;
     try {
-      ws = new WebSocket(wsUrl(this.roomId, this.token));
+      ws = new WebSocket(wsUrl(this.roomId), [WS_SUBPROTOCOL, this.token]);
     } catch {
       this.scheduleReconnect();
       return;

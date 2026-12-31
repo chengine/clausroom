@@ -110,6 +110,9 @@ export function participantRoutes(store: Store, hub: WsHub): Router {
       if (targetUser.kind === 'human') {
         // An invite logs in as the whole identity, not just into this room, so
         // it must never open a room the caller does not already own.
+        if (targetUser.id !== caller.user_id && store.hasIdentity(targetUser.id)) {
+          throw conflict('This person signs in with their own account, so they do not need a token.');
+        }
         if (targetUser.id !== caller.user_id && store.isInRoomNotOwnedBy(targetUser.id, caller.user_id)) {
           throw conflict(
             "This person also belongs to rooms you do not own, so you cannot reissue their login. To cut off their access here, remove them from this room; to let them back in, add them again as a new participant.",
@@ -178,11 +181,13 @@ export function participantRoutes(store: Store, hub: WsHub): Router {
       );
       const now = nowIso();
       store.transaction(() => {
+        // Otherwise they could walk back in through a link they already have.
+        store.revokeRoomInvites(room.id, now);
         for (const { user } of removed) {
           store.removeParticipant(room.id, user.id);
           if (user.kind === 'agent') {
             store.revokeBridgeTokens(user.id, room.id, now);
-          } else if (!store.isInAnyRoom(user.id)) {
+          } else if (!store.hasIdentity(user.id) && !store.isInAnyRoom(user.id)) {
             // Their login has no other use; keep it alive only for other rooms.
             store.revokeHumanTokens(user.id, now);
           }

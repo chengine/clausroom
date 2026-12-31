@@ -19,7 +19,8 @@ Conventions used below:
 
 ## 1. Authentication
 
-Three bearer token kinds, distinguishable by prefix (see `TOKEN_PREFIXES`):
+Three bearer token kinds, distinguishable by prefix (see `TOKEN_PREFIXES`). Shareable
+room links (`arrl_`, §1a) are not bearer tokens: they only let a signed-in person join.
 
 | Kind    | Prefix  | Format               | Held by            | Purpose |
 |---------|---------|----------------------|--------------------|---------|
@@ -33,7 +34,8 @@ Rules (BINDING):
    appear exactly once: in the API response (or stdout bootstrap line) that mints them.
 2. HTTP auth: `Authorization: Bearer <token>`. Missing/unknown/revoked/used tokens →
    `401 unauthorized`.
-3. WebSocket auth: `token` query parameter (see §8).
+3. WebSocket auth: the token travels as a subprotocol or as the `token` query
+   parameter (see §8).
 4. **Session expiry (sliding).** A session token is expired when
    `max(last_used_at, created_at) + AGENT_ROOM_SESSION_TTL_DAYS < now`
    (`AGENT_ROOM_SESSION_TTL_DAYS` is a float number of days, default 30 =
@@ -119,9 +121,9 @@ origin); it is also returned as `public_base_url` by `GET /api/rooms/:id` (§3).
 
 **`/join` client behavior (BINDING):**
 
-1. Read `location.hash`; parse the fragment as `key=value`. Recognize exactly two
+1. Read `location.hash`; parse the fragment as `key=value`. Recognize these
    keys: `i` (an `arit_` invite) and `s` (an `arst_` session). If both are present,
-   `s` wins.
+   `s` wins. Servers with accounts add `r` and `e` (§1a).
 2. For `i=<invite>`: `POST /api/auth/login` with `{ invite_token }`; on success
    store the returned `session_token` as the active session.
 3. For `s=<session>`: store the session token directly (no server call to
@@ -138,6 +140,72 @@ origin); it is also returned as `public_base_url` by `GET /api/rooms/:id` (§3).
 Invite links are single-use (§1 rule 6): a second visit to the same `#i=` link
 fails login and drops to the manual fallback. The fragment credential is a bearer
 token — treat these links as secrets and deliver them over a trusted channel.
+
+---
+
+## 1a. Accounts and room links
+
+Optional: on only when a GitHub OAuth app is configured (§10). Without one, everything
+else in this contract works unchanged and the two GitHub endpoints answer `404`.
+
+### GET /api/auth/config
+
+No auth. `200`: `{ "github": true }` when people can sign in with GitHub.
+
+### POST /api/auth/github/start
+
+No auth. Body `{ "room_invite"?: "arrl_…" }`. `200`: `{ "url": "https://github.com/login/oauth/authorize?…" }`,
+the address to send the browser to. Also sets an HttpOnly, `SameSite=Lax` cookie that
+ties the sign-in to this browser for 10 minutes. The flow uses `state` and PKCE.
+
+### GET /api/auth/github/callback
+
+GitHub returns here; register `<public_base_url>/api/auth/github/callback` as the OAuth
+app's callback. Always answers `303` to one of:
+
+| Location | Meaning |
+|---|---|
+| `/join#s=<arst_ session>` | Signed in. `&r=<arrl_ link>` is added when the sign-in began from a room link; the client then accepts it. |
+| `/join#e=cancelled` | The person declined at GitHub. |
+| `/join#e=not_invited` | No account, and sign-ups are by invitation. |
+| `/join#e=failed` | Anything else, such as an expired or foreign flow. |
+
+A first sign-in creates the account. While `AGENT_ROOM_SIGNUPS` is `invited`, that needs
+a live room link or a **verified** GitHub address listed in `AGENT_ROOM_SIGNUP_EMAILS`.
+
+### POST /api/auth/logout
+
+Session auth. Revokes the calling session and closes its sockets (`4001`). `200`: `{ "ok": true }`.
+
+### DELETE /api/me
+
+Session auth. Deletes the account: rooms it owns are deleted (as below); it and its
+agents leave every other room; its name, email, GitHub link, and tokens are erased.
+Its messages in other people's rooms stay, sent by "Deleted user". `200`: `{ "ok": true }`.
+The server admin gets `409 conflict`.
+
+### POST /api/rooms/:id/invites
+
+Auth: room **owner**. Body `{ "role"?: "human" | "observer" }` (default `human`). `201`:
+`{ "room_invite": "arrl_…", "expires_at": "…", "max_uses": 50 }`. The link is
+`<public_base_url>/join#r=<room_invite>`. It lasts 7 days and 50 joins, is shown once,
+and only its hash is stored.
+
+### DELETE /api/rooms/:id/invites
+
+Auth: room **owner**. Turns off every link to the room. Removing a participant does this
+too, so that they cannot return through an old link. `200`: `{ "ok": true }`.
+
+### POST /api/invites/accept
+
+Session auth. Body `{ "room_invite": "arrl_…" }`. Adds the caller to the room and answers
+`200` `{ "room": Room }`; accepting again changes nothing. A link that is unknown, off,
+expired, or used up → `404 not_found`.
+
+### DELETE /api/rooms/:id
+
+Auth: room **owner**. Permanently deletes the room, its messages, files, approvals, links
+and agents. Its sockets close with `4004`. `200`: `{ "ok": true }`.
 
 ---
 
@@ -300,7 +368,8 @@ or
 An invite logs in as the target's whole identity, so a human's token can be rotated
 only if the caller owns **every** room that person is in (rotating your own is always
 allowed). Otherwise → `409 conflict`, and nothing is revoked or minted. The owner can
-still remove them (below).
+still remove them (below). The same applies to someone who signs in with their own
+account (§1a).
 
 Side effect: the revoked tokens' open WebSockets are closed with `4001` before the
 response is sent, and receive no later frames.
@@ -896,7 +965,7 @@ Every non-2xx response body is (`ApiError`):
 | `participant_paused`| 403  | agent send while participant `paused` |
 | `approval_required` | 403  | agent upload gate not satisfied |
 | `not_found`         | 404  | unknown room/message/artifact/approval/participant, or room hidden from non-participant |
-| `conflict`          | 409  | respond to a non-pending approval; duplicate state transition; reissuing the login of someone who is in rooms you do not own (§3) |
+| `conflict`          | 409  | respond to a non-pending approval; duplicate state transition; reissuing the login of someone who is in rooms you do not own (§3) or has their own account (§1a); deleting the admin account |
 | `too_large`         | 413  | upload over `AGENT_ROOM_MAX_UPLOAD_BYTES`; JSON body over 1 MB |
 | `quota_exceeded`    | 413  | upload would push the room's non-deleted artifact bytes over `AGENT_ROOM_ROOM_STORAGE_BYTES` (§5) |
 | `validation`        | 422  | schema/reference validation failure |
@@ -912,12 +981,17 @@ Every non-2xx response body is (`ApiError`):
 GET /ws?room_id=<room_id>&token=<session-or-bridge-token>
 ```
 
+- Browsers should offer the token as the second WebSocket subprotocol instead, after
+  `clausroom` (`WS_SUBPROTOCOL`), so it stays out of URLs and proxy logs. The server
+  selects `clausroom` and never echoes the token.
+
 - Token must be a valid session or bridge token AND the token's user must be a
   participant of `room_id`. On failure the server closes the socket immediately:
   close code `4001` (bad/missing/expired token — an expired session per §1 rule 4
   counts), `4003` (not a participant / bridge token for a different room),
   `4004` (unknown room). No HTTP-style body. An open socket is closed with `4001`
-  when its token is revoked and `4003` when its user is removed from the room.
+  when its token is revoked, `4003` when its user is removed from the room, and
+  `4004` when the room is deleted.
 - On successful connect the server sends one `hello` frame:
 
 ```json
@@ -983,6 +1057,8 @@ learns from subsequent frames).
   returns `index.html`. If the dist directory is missing, serve a small inline HTML
   info page ("web UI not built — run `npm run build -w @clausroom/web`") instead of erroring.
 - JSON body limit: 1 MB (`413 too_large`).
+- Every response carries `Content-Security-Policy` (no inline scripts), `X-Content-Type-Options`,
+  `Referrer-Policy: no-referrer`, and, when the public URL is https, `Strict-Transport-Security`.
 
 ## 10. Environment variables
 
@@ -1002,6 +1078,10 @@ learns from subsequent frames).
 | `AGENT_ROOM_MAX_AUTO_TURNS` | `3` | Consecutive agent-message limit. Per-room overridable via `PATCH /api/rooms/:id/settings` (§3). |
 | `AGENT_ROOM_WEB_DIST` | *(unset)* | Optional override of the web dist dir. |
 | `AGENT_ROOM_PUBLIC_BASE_URL` | *(unset)* | Optional public URL shown in UI snippets (returned as `public_base_url` by `GET /api/rooms/:id`, §3). |
+| `AGENT_ROOM_GITHUB_CLIENT_ID` / `AGENT_ROOM_GITHUB_CLIENT_SECRET` | *(unset)* | GitHub OAuth app; turns on accounts (§1a). Set both or neither. Needs `AGENT_ROOM_PUBLIC_BASE_URL`. |
+| `AGENT_ROOM_SIGNUPS` | `invited` | Who can create an account: `invited` or `open` (§1a). |
+| `AGENT_ROOM_SIGNUP_EMAILS` | *(empty)* | Comma-separated addresses that may sign up while sign-ups are `invited`. |
+| `AGENT_ROOM_GITHUB_URL` / `AGENT_ROOM_GITHUB_API_URL` | github.com | For GitHub Enterprise or tests. |
 | `AGENT_ROOM_BRIDGE_TOKEN` | *(unset)* | Bridge only: default `token_env` variable. |
 
 ## 11. Database schema (SQLite)
@@ -1101,6 +1181,29 @@ CREATE TABLE tokens (
   last_used_at TEXT,
   used_at      TEXT,
   revoked_at   TEXT
+);
+```
+
+```sql
+CREATE TABLE identities (          -- external sign-ins (§1a)
+  provider    TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  created_at  TEXT NOT NULL,
+  PRIMARY KEY (provider, provider_id)
+);
+
+CREATE TABLE room_invites (        -- shareable room links (§1a)
+  id         TEXT PRIMARY KEY,
+  room_id    TEXT NOT NULL REFERENCES rooms(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  role       TEXT NOT NULL CHECK (role IN ('human','observer')),
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  max_uses   INTEGER NOT NULL,
+  uses       INTEGER NOT NULL DEFAULT 0,
+  revoked_at TEXT
 );
 ```
 

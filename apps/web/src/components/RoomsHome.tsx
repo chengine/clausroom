@@ -38,6 +38,23 @@ export function RoomsHome({ token, me, onEnterRoom, onLogout, onUnauthorized }: 
     };
   }, [token, onUnauthorized]);
 
+  async function removeAccount() {
+    if (
+      !window.confirm(
+        'Delete your account? Rooms you own are deleted for everyone in them. Messages you posted in other rooms stay, without your name. This cannot be undone.',
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.deleteAccount(token);
+      onLogout();
+    } catch (err) {
+      if (api.isUnauthorized(err)) onUnauthorized(err);
+      else setError(api.errorText(err));
+    }
+  }
+
   async function createRoom(event: FormEvent) {
     event.preventDefault();
     const name = newName.trim();
@@ -133,6 +150,12 @@ export function RoomsHome({ token, me, onEnterRoom, onLogout, onUnauthorized }: 
           </div>
           {createError && <div className="form-error" role="alert">{createError}</div>}
         </form>
+
+        {!me.is_admin && (
+          <button type="button" className="link-btn" onClick={() => void removeAccount()}>
+            Delete my account
+          </button>
+        )}
       </main>
     </div>
   );

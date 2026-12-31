@@ -3,17 +3,13 @@
  * GET  /api/me         — caller identity + rooms they participate in.
  */
 import { Router } from 'express';
-import {
-  LoginRequestSchema,
-  genId,
-  newSessionToken,
-  sha256Hex,
-} from '@clausroom/protocol';
+import { LoginRequestSchema, sha256Hex } from '@clausroom/protocol';
 import { HttpError, unauthorized } from '../errors.js';
 import { authMiddleware, getAuth } from '../auth.js';
 import { nowIso, toRoom, toUser, type Store } from '../db.js';
 import type { ServerConfig } from '../env.js';
 import { FailedLoginLimiter } from '../policy.js';
+import { mintSession } from './accounts.js';
 import { h, parse } from './util.js';
 
 export function authRoutes(store: Store, config: ServerConfig): Router {
@@ -43,22 +39,9 @@ export function authRoutes(store: Store, config: ServerConfig): Router {
       const user = store.getUserById(row.user_id);
       if (!user) throw unauthorized('Unknown, revoked, or already-used invite token.');
 
-      const sessionToken = newSessionToken();
-      const now = nowIso();
-      store.transaction(() => {
-        store.markInviteUsed(row.id, now);
-        store.insertToken({
-          id: genId('tok'),
-          kind: 'session',
-          token_hash: sha256Hex(sessionToken),
-          user_id: user.id,
-          room_id: null,
-          name: 'session',
-          created_at: now,
-          last_used_at: null,
-          used_at: null,
-          revoked_at: null,
-        });
+      const sessionToken = store.transaction(() => {
+        store.markInviteUsed(row.id, nowIso());
+        return mintSession(store, user.id);
       });
       res.status(200).json({ session_token: sessionToken, user: toUser(user) });
     }),

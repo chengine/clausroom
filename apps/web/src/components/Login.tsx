@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { TOKEN_PREFIXES, type User } from '@clausroom/protocol';
 import * as api from '../api.js';
 import { effectiveOrigin, setServerBase, setSessionToken } from '../storage.js';
+import { GithubButton } from './GithubButton.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import { Wordmark } from './Wordmark.js';
 
@@ -17,6 +18,31 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** null until the server has said whether it offers GitHub sign-in. */
+  const [github, setGithub] = useState<boolean | null>(null);
+  const [useToken, setUseToken] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .authConfig()
+      .then((config) => !cancelled && setGithub(config.github))
+      .catch(() => !cancelled && setGithub(false));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function signInWithGithub() {
+    setError(null);
+    setBusy(true);
+    try {
+      await api.startGithubSignIn();
+    } catch (err) {
+      setError(api.errorText(err));
+      setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -82,7 +108,19 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
           </div>
         )}
 
-        <form onSubmit={submit} className="login-form">
+        {github === null && <div className="spinner" />}
+
+        {github && !useToken && (
+          <div className="login-form">
+            {error && <div className="form-error" role="alert">{error}</div>}
+            <GithubButton busy={busy} onClick={() => void signInWithGithub()} />
+            <button type="button" className="link-btn" onClick={() => setUseToken(true)}>
+              I have a sign-in token
+            </button>
+          </div>
+        )}
+
+        {(github === false || useToken) && <form onSubmit={submit} className="login-form">
           <label className="field">
             <span className="field__label">Invite or session token</span>
             <input
@@ -131,14 +169,14 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
           <button className="btn btn--primary btn--lg" type="submit" disabled={busy}>
             {busy ? 'Signing in…' : 'Enter the room'}
           </button>
-        </form>
+        </form>}
 
         <div className="login-card__foot">
           <ThemeToggle />
         </div>
       </div>
       <p className="login-footnote">
-        Traffic stays inside your tailnet. Tokens are stored only in this browser.
+        Your code stays on your computer. Only messages and files you share reach the room.
       </p>
     </div>
   );

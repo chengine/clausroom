@@ -41,9 +41,10 @@ interface RoomSettingsProps {
   /** True for the room owner: settings are editable. Others see read-only. */
   canEdit: boolean;
   onUpdate: (patch: RoomSettingsPatchRequest) => Promise<Room>;
+  onDelete: () => Promise<void>;
 }
 
-export function RoomSettings({ open, onClose, room, canEdit, onUpdate }: RoomSettingsProps) {
+export function RoomSettings({ open, onClose, room, canEdit, onUpdate, onDelete }: RoomSettingsProps) {
   if (!open || !room) return null;
   return (
     <div className="drawer-overlay" onClick={onClose}>
@@ -54,7 +55,7 @@ export function RoomSettings({ open, onClose, room, canEdit, onUpdate }: RoomSet
         onClick={(e) => e.stopPropagation()}
       >
         {/* Keyed by room id so switching rooms remounts with fresh drafts. */}
-        <RoomSettingsBody key={room.id} room={room} canEdit={canEdit} onUpdate={onUpdate} onClose={onClose} />
+        <RoomSettingsBody key={room.id} room={room} canEdit={canEdit} onUpdate={onUpdate} onDelete={onDelete} onClose={onClose} />
       </div>
     </div>
   );
@@ -102,11 +103,13 @@ function RoomSettingsBody({
   room,
   canEdit,
   onUpdate,
+  onDelete,
   onClose,
 }: {
   room: Room;
   canEdit: boolean;
   onUpdate: RoomSettingsProps['onUpdate'];
+  onDelete: RoomSettingsProps['onDelete'];
   onClose: () => void;
 }) {
   const turns = useSetting('max_auto_turns', room, onUpdate);
@@ -115,6 +118,23 @@ function RoomSettingsBody({
 
   const turnsRef = useRef<HTMLInputElement>(null);
   const retentionRef = useRef<HTMLInputElement>(null);
+
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  async function deleteRoom() {
+    if (
+      !window.confirm(
+        `Delete "${room.name}"? Its messages and files are deleted for everyone. This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await onDelete();
+    } catch (err) {
+      setDeleteError(errorText(err));
+    }
+  }
 
   function applyTurns() {
     const raw = turnsRef.current?.value ?? '';
@@ -293,6 +313,19 @@ function RoomSettingsBody({
         )}
         {storage.error && <div className="form-error form-error--sm" role="alert">{storage.error}</div>}
       </section>
+
+      {canEdit && (
+        <section className="drawer__section setting">
+          <h3 className="drawer__subtitle">Delete room</h3>
+          <p className="setting__desc">
+            Deletes every message and file for everyone. Export the transcript first to keep a copy.
+          </p>
+          <button type="button" className="btn btn--danger btn--sm" onClick={() => void deleteRoom()}>
+            Delete this room
+          </button>
+          {deleteError && <div className="form-error form-error--sm" role="alert">{deleteError}</div>}
+        </section>
+      )}
     </>
   );
 }

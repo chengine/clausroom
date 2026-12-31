@@ -209,6 +209,17 @@ export const LoginRequestSchema = z.object({
 });
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 
+export const StartSignInRequestSchema = z.object({
+  /** Room link being followed; it is handed back after sign-in and permits sign-up. */
+  room_invite: z.string().max(200).optional(),
+});
+export type StartSignInRequest = z.infer<typeof StartSignInRequestSchema>;
+
+export const RoomInviteRequestSchema = z.object({
+  role: z.enum(['human', 'observer']).default('human'),
+});
+export type RoomInviteRequest = z.input<typeof RoomInviteRequestSchema>;
+
 export const CreateRoomRequestSchema = z.object({
   name: z.string().min(1).max(200),
 });

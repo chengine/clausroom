@@ -171,6 +171,69 @@ export async function login(inviteToken: string): Promise<LoginResponse> {
   };
 }
 
+export interface AuthConfig {
+  /** True when the server offers GitHub sign-in. */
+  github: boolean;
+}
+
+export async function authConfig(): Promise<AuthConfig> {
+  const data = asRecord(await request('/api/auth/config'), 'auth config');
+  return { github: data.github === true };
+}
+
+/** Leave for GitHub. The room link, if any, is handed back after sign-in. */
+export async function startGithubSignIn(roomInvite?: string): Promise<void> {
+  const data = asRecord(
+    await request('/api/auth/github/start', {
+      method: 'POST',
+      body: roomInvite ? { room_invite: roomInvite } : {},
+    }),
+    'sign-in',
+  );
+  window.location.assign(asString(data.url, 'url'));
+}
+
+/** Revoke this session on the server. */
+export async function logout(token: string): Promise<void> {
+  await request('/api/auth/logout', { method: 'POST', token });
+}
+
+export async function deleteAccount(token: string): Promise<void> {
+  await request('/api/me', { method: 'DELETE', token });
+}
+
+export async function deleteRoom(token: string, roomId: string): Promise<void> {
+  await request(`/api/rooms/${roomId}`, { method: 'DELETE', token });
+}
+
+/** Mint a shareable room link token (owner only). */
+export async function createRoomInvite(
+  token: string,
+  roomId: string,
+): Promise<{ room_invite: string; expires_at: string }> {
+  const data = asRecord(
+    await request(`/api/rooms/${roomId}/invites`, { method: 'POST', token, body: {} }),
+    'room link',
+  );
+  return {
+    room_invite: asString(data.room_invite, 'room_invite'),
+    expires_at: asString(data.expires_at, 'expires_at'),
+  };
+}
+
+/** Turn off every link for the room (owner only). */
+export async function revokeRoomInvites(token: string, roomId: string): Promise<void> {
+  await request(`/api/rooms/${roomId}/invites`, { method: 'DELETE', token });
+}
+
+export async function acceptRoomInvite(token: string, roomInvite: string): Promise<Room> {
+  const data = asRecord(
+    await request('/api/invites/accept', { method: 'POST', token, body: { room_invite: roomInvite } }),
+    'join room',
+  );
+  return RoomSchema.parse(data.room);
+}
+
 export interface RoomMembership {
   room: Room;
   my_role: Role;

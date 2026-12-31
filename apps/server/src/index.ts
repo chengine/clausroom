@@ -33,6 +33,8 @@ import { messageRoutes } from './routes/messages.js';
 import { artifactRoutes } from './routes/artifacts.js';
 import { approvalRoutes } from './routes/approvals.js';
 import { exportRoutes } from './routes/export.js';
+import { accountRoutes, signInRoutes } from './routes/accounts.js';
+import { securityHeaders } from './securityHeaders.js';
 
 /**
  * First-run bootstrap: with an empty users table, create the admin "Host"
@@ -145,6 +147,8 @@ function main(): void {
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy);
 
+  app.use(securityHeaders(config));
+
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true });
   });
@@ -154,8 +158,10 @@ function main(): void {
 
   // /api/auth/login (no auth) + /api/me (self-authenticated).
   app.use('/api', authRoutes(store, config));
+  app.use('/api', signInRoutes(store, config));
   // Everything else under /api requires a session or bridge token.
   app.use('/api', authMiddleware(store, config.sessionTtlDays));
+  app.use('/api', accountRoutes(store, hub, config));
   app.use('/api', roomRoutes(store, config, hub));
   app.use('/api', participantRoutes(store, hub));
   app.use('/api', myAgentRoutes(store, hub, config));

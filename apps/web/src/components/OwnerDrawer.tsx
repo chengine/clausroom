@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import type { AddParticipantRequest, Participant } from '@clausroom/protocol';
 import type { AddParticipantResult, RotateTokenResult } from '../api.js';
-import { errorText } from '../api.js';
+import { authConfig, errorText } from '../api.js';
 import {
   agentOnboardingText,
   bridgeToml,
@@ -9,6 +9,7 @@ import {
   exportTokenLine,
   guestJoinLink,
   humanOnboardingText,
+  roomLink,
 } from '../snippets.js';
 import { CopyButton } from './CopyButton.js';
 import { BotIcon, KeyIcon, PersonIcon, RefreshIcon, XIcon } from './icons.js';
@@ -25,6 +26,8 @@ interface OwnerDrawerProps {
   onAddParticipant: (body: AddParticipantRequest) => Promise<AddParticipantResult>;
   onRotateToken: (userId: string) => Promise<RotateTokenResult>;
   onRemoveParticipant: (userId: string) => Promise<void>;
+  onCreateLink: () => Promise<{ room_invite: string; expires_at: string }>;
+  onRevokeLinks: () => Promise<void>;
 }
 
 interface MintedToken {
@@ -47,6 +50,8 @@ export function OwnerDrawer({
   onAddParticipant,
   onRotateToken,
   onRemoveParticipant,
+  onCreateLink,
+  onRevokeLinks,
 }: OwnerDrawerProps) {
   const [displayName, setDisplayName] = useState('');
   const [kind, setKind] = useState<'human' | 'agent'>('agent');
@@ -57,7 +62,41 @@ export function OwnerDrawer({
   const [error, setError] = useState<string | null>(null);
   const [minted, setMinted] = useState<MintedToken | null>(null);
 
+  /** Links need accounts, so they are offered only where people can sign in. */
+  const [accounts, setAccounts] = useState(false);
+  const [link, setLink] = useState<{ url: string; expiresAt: string } | null>(null);
+  const [linkNote, setLinkNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    void authConfig()
+      .then((config) => setAccounts(config.github))
+      .catch(() => undefined);
+  }, [open]);
+
   if (!open) return null;
+
+  async function createLink() {
+    setError(null);
+    setLinkNote(null);
+    try {
+      const { room_invite, expires_at } = await onCreateLink();
+      setLink({ url: roomLink(serverUrl, room_invite), expiresAt: expires_at });
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  async function revokeLinks() {
+    setError(null);
+    try {
+      await onRevokeLinks();
+      setLink(null);
+      setLinkNote('All links to this room are off.');
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
 
   const humanParticipants = participants.filter((p) => p.user.kind === 'human');
 
@@ -163,8 +202,38 @@ export function OwnerDrawer({
           </button>
         </header>
 
+        {accounts && (
+          <section className="drawer__section">
+            <h3 className="drawer__subtitle">Invite people</h3>
+            <p className="sidebar__hint">
+              Anyone with the link can sign in and join, then connect their own agent.
+            </p>
+            {link && (
+              <div className="token-box">
+                <code className="token-box__value">{link.url}</code>
+                <CopyButton text={link.url} label="Copy link" />
+              </div>
+            )}
+            {link && (
+              <p className="field__hint">
+                Works until {new Date(link.expiresAt).toLocaleDateString()}. Copy it now: it is not
+                shown again.
+              </p>
+            )}
+            {linkNote && <p className="field__hint" role="status">{linkNote}</p>}
+            <div className="drawer__actions">
+              <button type="button" className="btn btn--primary btn--sm" onClick={() => void createLink()}>
+                Create invite link
+              </button>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => void revokeLinks()}>
+                Turn off all links
+              </button>
+            </div>
+          </section>
+        )}
+
         <section className="drawer__section">
-          <h3 className="drawer__subtitle">Add participant</h3>
+          <h3 className="drawer__subtitle">{accounts ? 'Add with a token' : 'Add participant'}</h3>
           <form className="drawer__form" onSubmit={submit}>
             <label className="field">
               <span className="field__label">Display name</span>

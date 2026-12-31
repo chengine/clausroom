@@ -30,6 +30,11 @@ export function newBridgeToken(): string {
   return `arbt_${randomBytes(16).toString('hex')}`;
 }
 
+/** Shareable room link token (joins the signed-in account to one room): `arrl_` + 32 hex chars. */
+export function newRoomInviteToken(): string {
+  return `arrl_${randomBytes(16).toString('hex')}`;
+}
+
 /**
  * Lowercase hex SHA-256 of a string or byte buffer.
  * The server stores ONLY sha256Hex(token) — never raw tokens.

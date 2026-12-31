@@ -13,6 +13,7 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   DEFAULTS,
+  WS_SUBPROTOCOL,
   WsClientFrameSchema,
   type ActivityState,
   type UserKind,
@@ -27,6 +28,7 @@ interface Conn {
   roomId: string;
   userId: string;
   userKind: UserKind;
+  tokenId: string;
   isAlive: boolean;
 }
 
@@ -88,13 +90,30 @@ export class WsHub {
    * broadcast can reach them even while the close handshake is in flight.
    */
   disconnectUser(userId: string, roomId: string | null, code: 4001 | 4003, reason: string): void {
-    const rooms = roomId === null ? [...this.rooms.values()] : [this.rooms.get(roomId)];
-    for (const conns of rooms) {
-      for (const conn of [...(conns ?? [])]) {
-        if (conn.userId !== userId) continue;
-        this.unregister(conn);
-        conn.ws.close(code, reason);
-      }
+    this.disconnect(
+      (c) => c.userId === userId && (roomId === null || c.roomId === roomId),
+      code,
+      reason,
+    );
+  }
+
+  /** Close the sockets opened with one token (sign-out on one device). */
+  disconnectToken(tokenId: string, code: 4001, reason: string): void {
+    this.disconnect((c) => c.tokenId === tokenId, code, reason);
+  }
+
+  /** Close every socket in a deleted room. */
+  disconnectRoom(roomId: string, code: 4004, reason: string): void {
+    this.disconnect((c) => c.roomId === roomId, code, reason);
+  }
+
+  private disconnect(match: (conn: Conn) => boolean, code: number, reason: string): void {
+    const matched = [...this.rooms.values()].flatMap((conns) => [...conns].filter(match));
+    // Everyone leaves first, so no leaving socket hears about the others.
+    for (const conn of matched) this.rooms.get(conn.roomId)?.delete(conn);
+    for (const conn of matched) {
+      this.announceLeft(conn);
+      conn.ws.close(code, reason);
     }
   }
 
@@ -112,7 +131,11 @@ export class WsHub {
 
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL): void {
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const token = url.searchParams.get('token') ?? '';
+      // Browsers offer the token as a second subprotocol, which keeps it out of
+      // the URL (and so out of proxy logs). Bridges still use the query string.
+      const offered = (req.headers['sec-websocket-protocol'] ?? '').split(',').map((s) => s.trim());
+      const token =
+        (offered[0] === WS_SUBPROTOCOL ? offered[1] : url.searchParams.get('token')) ?? '';
       const roomId = url.searchParams.get('room_id') ?? '';
 
       const auth = resolveApiToken(this.store, token, this.config.sessionTtlDays);
@@ -139,18 +162,24 @@ export class WsHub {
         return;
       }
 
-      this.register(ws, room.id, auth.user.id, auth.user.kind);
+      this.register(ws, room.id, auth.user.id, auth.user.kind, auth.tokenRow.id);
     });
   }
 
-  private register(ws: WebSocket, roomId: string, userId: string, userKind: UserKind): void {
+  private register(
+    ws: WebSocket,
+    roomId: string,
+    userId: string,
+    userKind: UserKind,
+    tokenId: string,
+  ): void {
     let conns = this.rooms.get(roomId);
     if (!conns) {
       conns = new Set<Conn>();
       this.rooms.set(roomId, conns);
     }
     const before = this.presence(roomId);
-    const conn: Conn = { ws, roomId, userId, userKind, isAlive: true };
+    const conn: Conn = { ws, roomId, userId, userKind, tokenId, isAlive: true };
     conns.add(conn);
 
     ws.on('pong', () => {
@@ -187,7 +216,12 @@ export class WsHub {
     const conns = this.rooms.get(conn.roomId);
     if (!conns || !conns.has(conn)) return;
     conns.delete(conn);
-    if (conns.size === 0) this.rooms.delete(conn.roomId);
+    this.announceLeft(conn);
+  }
+
+  /** Update presence and activity after a socket was taken out of its room. */
+  private announceLeft(conn: Conn): void {
+    if (this.rooms.get(conn.roomId)?.size === 0) this.rooms.delete(conn.roomId);
     const stillOnline = this.presence(conn.roomId).includes(conn.userId);
     if (!stillOnline) {
       this.broadcastPresence(conn.roomId);

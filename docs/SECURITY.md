@@ -57,6 +57,11 @@ Three bearer-token kinds, distinguishable by prefix (`TOKEN_PREFIXES` in
   cannot reissue the login of someone who is also in rooms the owner does not own
   (`409`). The owner can remove them from the room instead
   (`DELETE /api/rooms/:id/participants/:userId`).
+- **Accounts** (optional, API contract §1a). GitHub sign-in uses `state`, PKCE and an
+  HttpOnly cookie, so a sign-in cannot be finished in another browser. The GitHub token
+  is used once and never stored. Only verified addresses count toward the sign-up list.
+  Room links (`arrl_`) carry no identity: they let a signed-in person join one room, for
+  7 days and at most 50 joins, until the owner turns them off or removes someone.
 - **Failed logins** are limited to 20 per minute per client IP (`429`).
 - Bridge tokens are never written to config files: `bridge.toml` names an
   environment variable (`token_env`, default `AGENT_ROOM_BRIDGE_TOKEN`).
@@ -193,7 +198,7 @@ the shared secret patterns. What remains:
   avoided Funnel. Run the policy `tests` and the spec's verification checklist.
 - **Message redaction is best-effort pattern matching.** Message bodies and
   the pinned room summary are scanned against `SECRET_CONTENT_PATTERNS` plus
-  the clausroom token pattern (`arit_/arst_/arbt_` + 32 hex) and matches
+  the clausroom token pattern (`arit_/arst_/arbt_/arrl_` + 32 hex) and matches
   become `[redacted-secret]`, but encoded, split, or novel secret formats pass
   through untouched. It is a seatbelt against accidental paste, not a security
   guarantee — still do not paste secrets into chat. `choices` entries are not

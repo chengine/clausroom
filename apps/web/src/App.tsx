@@ -18,7 +18,7 @@ type View = { name: 'login' } | { name: 'join' } | { name: 'rooms' } | { name: '
 function isJoinRequest(): boolean {
   if (window.location.pathname === '/join') return true;
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-  return params.has('i') || params.has('s');
+  return ['i', 's', 'r', 'e'].some((key) => params.has(key));
 }
 
 /** Drop /join (and any leftover fragment) from the address bar after routing. */
@@ -46,13 +46,15 @@ export function App() {
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
 
   const logout = useCallback(() => {
+    // Best effort: signing out here must work even when the server is away.
+    if (token) void api.logout(token).catch(() => undefined);
     setSessionToken(null);
     setToken(null);
     setMe(null);
     setBootError(null);
     setLoginNotice(null);
     setView({ name: 'login' });
-  }, []);
+  }, [token]);
 
   // Every 401 from any view lands here; an expired session (the sliding TTL)
   // clears the stored token and explains itself on the login screen.
@@ -62,7 +64,7 @@ export function App() {
     setMe(null);
     setBootError(null);
     setLoginNotice(
-      api.isSessionExpired(err) ? 'Your session expired — paste a fresh token.' : null,
+      api.isSessionExpired(err) ? 'Your session expired. Sign in again to continue.' : null,
     );
     setView({ name: 'login' });
   }, []);

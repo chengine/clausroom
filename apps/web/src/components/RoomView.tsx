@@ -418,6 +418,8 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         onAddParticipant={actions.addParticipant}
         onRotateToken={actions.rotateToken}
         onRemoveParticipant={actions.removeParticipant}
+        onCreateLink={actions.createRoomInvite}
+        onRevokeLinks={actions.revokeRoomInvites}
       />
 
       <RoomSettings
@@ -426,6 +428,10 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         room={state.room}
         canEdit={iAmOwner}
         onUpdate={actions.updateRoomSettings}
+        onDelete={async () => {
+          await actions.deleteRoom();
+          onBack();
+        }}
       />
     </div>
   );

@@ -148,6 +148,19 @@ export interface TokenRow {
   revoked_at: string | null;
 }
 
+export interface RoomInviteRow {
+  id: string;
+  room_id: string;
+  token_hash: string;
+  role: 'human' | 'observer';
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+  max_uses: number;
+  uses: number;
+  revoked_at: string | null;
+}
+
 // ---------------------------------------------------------------------------
 // Row -> protocol mappers
 // ---------------------------------------------------------------------------
@@ -383,6 +396,30 @@ CREATE TABLE IF NOT EXISTS tokens (
   revoked_at   TEXT
 );
 
+CREATE TABLE IF NOT EXISTS identities (
+  provider    TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  created_at  TEXT NOT NULL,
+  PRIMARY KEY (provider, provider_id)
+);
+
+CREATE TABLE IF NOT EXISTS room_invites (
+  id         TEXT PRIMARY KEY,
+  room_id    TEXT NOT NULL REFERENCES rooms(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  role       TEXT NOT NULL CHECK (role IN ('human','observer')),
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  max_uses   INTEGER NOT NULL,
+  uses       INTEGER NOT NULL DEFAULT 0,
+  revoked_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_identities_user ON identities(user_id);
+CREATE INDEX IF NOT EXISTS idx_room_invites_room ON room_invites(room_id);
+CREATE INDEX IF NOT EXISTS idx_users_owner ON users(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_room_order ON messages(room_id, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_room_order ON artifacts(room_id, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_approvals_room_order ON approvals(room_id, created_at, id);
@@ -480,7 +517,85 @@ export class Store {
       .run(row);
   }
 
+  // --- accounts --------------------------------------------------------------
+
+  getUserByIdentity(provider: string, providerId: string): UserRow | undefined {
+    return this.db
+      .prepare(
+        `SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id
+         WHERE i.provider = ? AND i.provider_id = ?`,
+      )
+      .get(provider, providerId) as UserRow | undefined;
+  }
+
+  insertIdentity(provider: string, providerId: string, userId: string, ts: string): void {
+    this.db
+      .prepare('INSERT INTO identities (provider, provider_id, user_id, created_at) VALUES (?, ?, ?, ?)')
+      .run(provider, providerId, userId, ts);
+  }
+
+  /** True if the person signs in themselves, rather than with an owner's invite. */
+  hasIdentity(userId: string): boolean {
+    return (
+      this.db.prepare('SELECT 1 FROM identities WHERE user_id = ? LIMIT 1').get(userId) !== undefined
+    );
+  }
+
+  setUserEmail(userId: string, email: string): void {
+    this.db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, userId);
+  }
+
+  /**
+   * Delete a person's credentials and personal details. The user rows stay, so
+   * messages they left in other people's rooms keep a (nameless) sender.
+   */
+  anonymizeAccount(userId: string): void {
+    this.db
+      .prepare('DELETE FROM tokens WHERE user_id IN (SELECT id FROM users WHERE id = ? OR owner_user_id = ?)')
+      .run(userId, userId);
+    this.db.prepare('DELETE FROM identities WHERE user_id = ?').run(userId);
+    this.db
+      .prepare("UPDATE users SET display_name = 'Deleted agent' WHERE owner_user_id = ?")
+      .run(userId);
+    this.db
+      .prepare("UPDATE users SET display_name = 'Deleted user', email = NULL WHERE id = ?")
+      .run(userId);
+  }
+
+  // --- room links --------------------------------------------------------------
+
+  insertRoomInvite(row: RoomInviteRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO room_invites (id, room_id, token_hash, role, created_by, created_at,
+                                   expires_at, max_uses, uses, revoked_at)
+         VALUES (@id, @room_id, @token_hash, @role, @created_by, @created_at,
+                 @expires_at, @max_uses, @uses, @revoked_at)`,
+      )
+      .run(row);
+  }
+
+  getRoomInviteByHash(tokenHash: string): RoomInviteRow | undefined {
+    return this.db.prepare('SELECT * FROM room_invites WHERE token_hash = ?').get(tokenHash) as
+      | RoomInviteRow
+      | undefined;
+  }
+
+  countRoomInviteUse(id: string): void {
+    this.db.prepare('UPDATE room_invites SET uses = uses + 1 WHERE id = ?').run(id);
+  }
+
+  revokeRoomInvites(roomId: string, ts: string): void {
+    this.db
+      .prepare('UPDATE room_invites SET revoked_at = ? WHERE room_id = ? AND revoked_at IS NULL')
+      .run(ts, roomId);
+  }
+
   // --- tokens --------------------------------------------------------------
+
+  revokeToken(id: string, ts: string): void {
+    this.db.prepare('UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(ts, id);
+  }
 
   insertToken(row: TokenRow): void {
     this.db
@@ -548,6 +663,24 @@ export class Store {
                  @max_auto_turns, @retention_days, @storage_bytes)`,
       )
       .run(row);
+  }
+
+  /**
+   * Delete a room and everything in it. Agent users go too: each one exists for
+   * a single room. Run inside a transaction.
+   */
+  deleteRoom(roomId: string): void {
+    // Rows below reference each other (replies, artifact approvals).
+    this.db.pragma('defer_foreign_keys = ON');
+    const agents = this.listParticipants(roomId).filter(({ user }) => user.kind === 'agent');
+    for (const table of ['messages', 'artifacts', 'approvals', 'room_invites', 'tokens', 'room_participants']) {
+      this.db.prepare(`DELETE FROM ${table} WHERE room_id = ?`).run(roomId);
+    }
+    this.db.prepare('DELETE FROM rooms WHERE id = ?').run(roomId);
+    for (const { user } of agents) {
+      this.db.prepare('DELETE FROM tokens WHERE user_id = ?').run(user.id);
+      this.db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+    }
   }
 
   getRoom(id: string): RoomRow | undefined {

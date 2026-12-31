@@ -69,6 +69,11 @@ export function guestJoinLink(serverUrl: string, inviteToken: string): string {
   return `${serverUrl.replace(/\/+$/, '')}/join#i=${inviteToken}`;
 }
 
+/** A reusable link: whoever opens it signs in as themselves, then joins the room. */
+export function roomLink(serverUrl: string, roomInvite: string): string {
+  return `${serverUrl.replace(/\/+$/, '')}/join#r=${roomInvite}`;
+}
+
 export function claudeMcpAddCommand(): string {
   // `clausroom-bridge` is a private workspace bin and is never on PATH, so the
   // snippet must spawn the built entry point directly (same form as README.md
