@@ -1,0 +1,81 @@
+{
+  "name": "clausroom-desktop",
+  "productName": "clausroom",
+  "version": "0.1.4",
+  "private": true,
+  "type": "module",
+  "description": "Connects your coding agent to clausroom rooms, without a terminal.",
+  "author": "clausroom",
+  "license": "MIT",
+  "homepage": "https://github.com/chengine/clausroom",
+  "main": "dist/main.mjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "npm run build && electron .",
+    "test": "node test.mjs",
+    "package": "npm run build && electron-builder --publish never",
+    "typecheck": "node ../node_modules/typescript/bin/tsc -p .",
+    "package:unsigned": "npm run package -- -c.mac.identity=- -c.mac.hardenedRuntime=false"
+  },
+  "devDependencies": {
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1"
+  },
+  "build": {
+    "appId": "com.clausroom.app",
+    "productName": "clausroom",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**",
+      "!dist/bridge"
+    ],
+    "extraResources": [
+      {
+        "from": "dist/bridge",
+        "to": "bridge"
+      }
+    ],
+    "protocols": [
+      {
+        "name": "clausroom",
+        "schemes": [
+          "clausroom"
+        ]
+      }
+    ],
+    "artifactName": "clausroom-${os}.${ext}",
+    "electronLanguages": [
+      "en",
+      "en-US"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "artifactName": "clausroom-mac.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ]
+    },
+    "win": {
+      "artifactName": "clausroom-windows.${ext}",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "publish": null
+  }
+}

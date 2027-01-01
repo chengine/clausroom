@@ -56,6 +56,12 @@ import { advanceCursor, cursorScope, loadCursor, saveCursor, type CursorState } 
 /** True while `join` starts the responder: its setup details stay off the screen. */
 let quietStart = false;
 
+/** What the responder is doing, for a parent process such as the desktop app. */
+export type AutoState = 'watching' | 'working' | 'waiting' | 'failed';
+function report(state: AutoState, detail?: string): void {
+  if (process.connected) process.send?.({ state, detail });
+}
+
 function log(line: string): void {
   if (quietStart) return;
   process.stderr.write(`${line}\n`);
@@ -500,6 +506,8 @@ class AutoResponder {
         `(${trigger.message_type}) with engine "${this.auto.engine}"`,
     );
     // activity.track sends the working/idle status frames around the run (§12).
+    let failure: string | undefined;
+    report('working');
     await this.activity.track(async () => {
       const prompt = this.auto.bare
         ? trigger.body_markdown
@@ -516,7 +524,7 @@ class AutoResponder {
       const outcome = await runEngine(this.auto, prompt, {
         log,
         signal: this.abort.signal,
-        scrubEnv: [this.cfg.room.token_env],
+        scrubEnv: [this.cfg.room.token_env, 'ELECTRON_RUN_AS_NODE'],
         launch,
       });
       log(`[auto] engine run finished in ${Math.round((Date.now() - startedAt) / 1000)}s`);
@@ -565,7 +573,10 @@ class AutoResponder {
       }
 
       await this.postWithRetry(body, confidence, trigger.id);
+      if (outcome.kind === 'failure') failure = outcome.reason;
     });
+    if (failure === undefined) report('watching');
+    else report('failed', failure);
   }
 
   private async postWithRetry(
@@ -597,7 +608,9 @@ class AutoResponder {
           ) {
             log(`[auto] server refused the reply (${err.code}): ${err.serverMessage}`);
             log('[auto] waiting for the next human message before retrying…');
+            report('waiting');
             await this.waitForHumanMessage();
+            report('working');
             continue;
           }
           if (err.code === 'rate_limited') {
@@ -831,9 +844,15 @@ export async function runAutoResponder(
   };
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
+  // Started by another program: stop when it asks (Windows has no SIGTERM), or is gone.
+  if (process.connected) {
+    process.on('message', (m) => m === 'stop' && shutdown('stop'));
+    process.once('disconnect', () => shutdown('disconnect'));
+  }
 
   await responder.prime();
   quietStart = false;
   onReady?.(info.room.name);
+  report('watching');
   await responder.run();
 }

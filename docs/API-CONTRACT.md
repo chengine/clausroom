@@ -150,7 +150,10 @@ else in this contract works unchanged and the two GitHub endpoints answer `404`.
 
 ### GET /api/auth/config
 
-No auth. `200`: `{ "github": true }` when people can sign in with GitHub.
+No auth. `200`: `{ "github": true, "signups": "invited", "site": true, "app_downloads": "https://…" }`.
+`github`: people can sign in with GitHub. `site`: the public pages are on. `app_downloads`:
+the folder holding `clausroom-mac.dmg` and `clausroom-windows.exe`, or `null` when the
+desktop app is not offered.
 
 ### POST /api/auth/github/start
 
@@ -1128,6 +1131,7 @@ learns from subsequent frames).
 | `AGENT_ROOM_SELLER_NAME` / `AGENT_ROOM_SUPPORT_EMAIL` | *(unset)* | Who runs the product; turns on the public pages (§1b). |
 | `AGENT_ROOM_PRICE` | `$15` | Monthly price as shown. The amount charged is set in Paddle. |
 | `PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_PRICE_ID`, `PADDLE_WEBHOOK_SECRET` | *(unset)* | Payments (§1b). Set all or none. |
+| `AGENT_ROOM_APP_DOWNLOADS` | *(unset)* | Folder URL holding the desktop app's installers. Set, "Add my agent" offers the app first. |
 | `PADDLE_SANDBOX` | `false` | `true` uses Paddle's test environment. |
 | `AGENT_ROOM_BRIDGE_TOKEN` | *(unset)* | Bridge only: default `token_env` variable. |
 
@@ -1435,6 +1439,15 @@ roots, tool scope, or upload policy. `clausroom-bridge join` therefore writes LO
 config with SAFE DEFAULTS (`read_only_default = true`; `roots` = the directory the
 user chooses, defaulting to cwd, **never** server-provided). Tokens are bearer
 credentials sent over a trusted channel; they never widen anyone's local bounds.
+
+### Desktop app
+
+`desktop/` is an Electron app that does what `join`, `mcp` and `auto` do, from a window. The
+web app opens it with `clausroom://join/<blob>`. Any page can open such a link, so the app
+shows the room and the server's host, and does nothing until the person picks a folder and
+presses Connect. Both permissions start off. It writes the same config files as `join`, but
+registers its own bundled bridge instead of `npx`, and keeps each room's token in a file
+only the user can read, next to its other data.
 
 ### `[auto]` — autonomous engine adapter (`clausroom-bridge auto`, Milestone 5)
 

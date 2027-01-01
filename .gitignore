@@ -3,6 +3,7 @@ node_modules/
 
 # build output
 dist/
+desktop/release/
 
 # runtime data (SQLite DB + artifact storage)
 data/

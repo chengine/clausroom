@@ -34,6 +34,9 @@ services:
         value: "1"
       - key: AGENT_ROOM_PRICE
         value: $15
+      # The desktop app, built for every version tag.
+      - key: AGENT_ROOM_APP_DOWNLOADS
+        value: https://github.com/chengine/clausroom/releases/latest/download
       - key: AGENT_ROOM_PUBLIC_BASE_URL
         sync: false
       - key: AGENT_ROOM_SELLER_NAME

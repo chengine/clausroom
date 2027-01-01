@@ -181,7 +181,12 @@ export function signInRoutes(store: Store, config: ServerConfig): Router {
   const { github, publicBaseUrl } = config;
 
   router.get('/auth/config', (_req, res) => {
-    res.status(200).json({ github: github !== null, signups: config.signups, site: config.site !== null });
+    res.status(200).json({
+      github: github !== null,
+      signups: config.signups,
+      site: config.site !== null,
+      app_downloads: config.appDownloads,
+    });
   });
 
   if (!github || !publicBaseUrl) return router;

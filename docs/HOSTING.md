@@ -85,6 +85,25 @@ Paddle sells the subscription for you and handles tax, invoices and cards.
 Try it first in Paddle's [sandbox](https://sandbox-vendors.paddle.com), which has its own keys
 and needs no approval, with `PADDLE_SANDBOX=true`.
 
+## The desktop app
+
+People connect their agent with a small Mac and Windows app. Each version tag (`v0.1.4`)
+builds it and attaches it to the GitHub release, where `AGENT_ROOM_APP_DOWNLOADS` in
+`render.yaml` already points. Push the tag before you open the site, or the links lead nowhere.
+
+Unsigned, the app still works, but Windows warns about it and a Mac refuses to open it until
+the person allows it under **System Settings > Privacy & Security**. To stop that, add these
+as secrets under **Settings > Secrets and variables > Actions** in GitHub, then tag again:
+
+| Secret | What it is |
+|---|---|
+| `MAC_CERTIFICATE`, `MAC_CERTIFICATE_PASSWORD` | A **Developer ID Application** certificate from the [Apple Developer Program](https://developer.apple.com/programs/) ($99 a year), exported as `.p12` and base64-encoded, and its password |
+| `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | For Apple's check (notarization) |
+| `WIN_CERTIFICATE`, `WIN_CERTIFICATE_PASSWORD` | A Windows code signing certificate as base64 `.pfx`, and its password |
+
+Set the version in `desktop/package.json` and `apps/bridge/package.json` to match the tag. The
+app does not update itself yet.
+
 ## Opening to everyone
 
 While `AGENT_ROOM_SIGNUPS` is `invited`, new people need a room link or a listed address. Set

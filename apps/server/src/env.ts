@@ -54,6 +54,8 @@ const EnvSchema = z.object({
   AGENT_ROOM_SELLER_NAME: z.string().optional(),
   AGENT_ROOM_SUPPORT_EMAIL: z.string().email().optional(),
   AGENT_ROOM_PRICE: z.string().default('$15'),
+  /** Folder holding clausroom-mac.dmg and clausroom-windows.exe. Unset = the app is not offered. */
+  AGENT_ROOM_APP_DOWNLOADS: z.string().url().optional(),
   PADDLE_API_KEY: z.string().optional(),
   PADDLE_CLIENT_TOKEN: z.string().optional(),
   PADDLE_PRICE_ID: z.string().optional(),
@@ -115,6 +117,8 @@ export interface ServerConfig {
   freeRooms: number | null;
   /** Payments, or null when they are not configured. */
   paddle: PaddleConfig | null;
+  /** Where the desktop app's installers are, or null when it is not offered. */
+  appDownloads: string | null;
   /** Public pages, or null when this server is not a product. */
   site: SiteConfig | null;
 }
@@ -197,6 +201,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServerConfig {
         .filter(Boolean),
     ),
     freeRooms: e.AGENT_ROOM_FREE_ROOMS ?? null,
+    appDownloads: e.AGENT_ROOM_APP_DOWNLOADS?.replace(/\/+$/, '') ?? null,
     site,
     paddle:
       PADDLE_API_KEY && PADDLE_CLIENT_TOKEN && PADDLE_PRICE_ID && PADDLE_WEBHOOK_SECRET

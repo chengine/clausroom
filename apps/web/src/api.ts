@@ -178,11 +178,17 @@ export interface AuthConfig {
   github: boolean;
   /** The server has public pricing and terms pages. */
   site: boolean;
+  /** Folder holding the desktop app's installers, when the app is offered. */
+  appDownloads?: string;
 }
 
 export async function authConfig(): Promise<AuthConfig> {
   const data = asRecord(await request('/api/auth/config'), 'auth config');
-  return { github: data.github === true, site: data.site === true };
+  return {
+    github: data.github === true,
+    site: data.site === true,
+    appDownloads: optionalString(data.app_downloads),
+  };
 }
 
 export async function getBilling(token: string): Promise<Billing> {

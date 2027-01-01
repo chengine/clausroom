@@ -1836,6 +1836,23 @@ select.input {
   color: inherit;
 }
 
+.app-offer,
+.modal__terminal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal__terminal {
+  margin-top: 12px;
+}
+
+.app-offer .btn {
+  width: 100%;
+  justify-content: center;
+  text-decoration: none;
+}
+
 .modal__more summary {
   color: var(--text-dim);
   font-size: 14px;

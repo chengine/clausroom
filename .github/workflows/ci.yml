@@ -48,6 +48,45 @@ jobs:
         env:
           EXPECT_SANDBOX: "1"
 
+  desktop:
+    name: desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            app: /Applications/clausroom.app/Contents/MacOS/clausroom
+          - os: windows-latest
+            app: release/win-unpacked/clausroom.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run typecheck
+        working-directory: desktop
+      - name: Package it for this computer, without an installer
+        working-directory: desktop
+        run: npm run package:unsigned -- --dir -c.mac.target=dir
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # The app insists on living there.
+      - if: runner.os == 'macOS'
+        run: cp -R desktop/release/mac*/clausroom.app /Applications/
+      - name: Use the packaged app against a real server
+        working-directory: desktop
+        run: npm test
+        env:
+          APP: ${{ matrix.app }}
+
   image:
     name: image
     runs-on: ubuntu-latest

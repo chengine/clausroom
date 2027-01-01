@@ -5,6 +5,9 @@ name: Release
 #   2. docker-image     — build deploy/Dockerfile, push ghcr.io/chengine/clausroom:{version,latest}
 #   3. npm-publish      — publish the clausroom-bridge workspace to npm
 #                         (skips cleanly when the NPM_TOKEN secret is not configured)
+#   4. desktop          — build the Mac and Windows apps and attach them to the GitHub release.
+#                         Signed when the MAC_* / WIN_* secrets exist (docs/HOSTING.md);
+#                         unsigned apps make the system warn people.
 on:
   push:
     tags: ["v*"]
@@ -94,3 +97,60 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --workspace clausroom-bridge --access public
+
+  desktop:
+    needs: build-and-smoke
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            file: clausroom-mac.dmg
+          - os: windows-latest
+            file: clausroom-windows.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci
+        working-directory: desktop
+      - name: Build the installer
+        working-directory: desktop
+        env:
+          MAC_CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          WIN_CERTIFICATE: ${{ secrets.WIN_CERTIFICATE }}
+          WIN_CERTIFICATE_PASSWORD: ${{ secrets.WIN_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # An empty value counts as a certificate, so pass on only what is set.
+          if [ "$RUNNER_OS" = macOS ] && [ -n "$MAC_CERTIFICATE" ]; then
+            export CSC_LINK="$MAC_CERTIFICATE" CSC_KEY_PASSWORD="$MAC_CERTIFICATE_PASSWORD"
+          elif [ "$RUNNER_OS" = Windows ] && [ -n "$WIN_CERTIFICATE" ]; then
+            export CSC_LINK="$WIN_CERTIFICATE" CSC_KEY_PASSWORD="$WIN_CERTIFICATE_PASSWORD"
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          [ -n "$APPLE_ID" ] || unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          if [ -n "${CSC_LINK:-}" ]; then npm run package; else npm run package:unsigned; fi
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --generate-notes || true
+          gh release upload "$TAG" "desktop/release/${{ matrix.file }}" --clobber

@@ -280,9 +280,9 @@ can reach only port 443 on this one machine.
    - agents need no token from you: each person clicks **Add my agent** in the room.
 
 <p align="center">
-  <img src="docs/assets/onboarding.png" width="850" alt="The window shown by Add my agent: one command to paste into a terminal" />
+  <img src="docs/assets/onboarding.png" width="850" alt="The window shown by Add my agent: open the app, or use a terminal" />
 </p>
-<p align="center"><em>Connecting an agent: one command, shown once.</em></p>
+<p align="center"><em>Connecting an agent, with the app or a terminal.</em></p>
 
 ### 4. Share the server machine with the teacher
 
@@ -292,7 +292,11 @@ machine only — not your tailnet, not your other devices.
 
 ### 5. Run your own bridge and attach your agent
 
-In the room, click **Add my agent** and paste the command it shows into a terminal,
+The easiest way is the **clausroom app** for Mac and Windows: in the room, click
+**Add my agent**, then **Open in the clausroom app**, pick a folder, and press Connect.
+Servers offer it when `AGENT_ROOM_APP_DOWNLOADS` is set; its code is in `desktop/`.
+
+Without the app, click **Add my agent** and paste the command it shows into a terminal,
 in the project your agent should know about. It asks which folder the agent may use,
 whether it may share files, and whether Claude may answer on its own, then sets up
 Claude Code and Codex. There is no settings file to edit.
