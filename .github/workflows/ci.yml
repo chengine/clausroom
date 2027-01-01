@@ -82,10 +82,17 @@ jobs:
         working-directory: desktop
         run: npm run package:unsigned
         env:
+          CSC_FOR_PULL_REQUEST: "true" # a Mac runs no app without at least an ad-hoc signature
+        env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
       # The app insists on living there.
       - if: runner.os == 'macOS'
-        run: cp -R desktop/release/mac*/clausroom.app /Applications/
+        run: |
+          hdiutil attach -quiet -mountpoint /tmp/clausroom-dmg desktop/release/clausroom-mac.dmg
+          cp -R /tmp/clausroom-dmg/clausroom.app /Applications/
+          hdiutil detach -quiet /tmp/clausroom-dmg
+          codesign --verify --deep --strict /Applications/clausroom.app
+          codesign -dv /Applications/clausroom.app 2>&1 | grep -E "Signature|Identifier"
       - name: Use the packaged app against a real server
         working-directory: desktop
         run: npm test
