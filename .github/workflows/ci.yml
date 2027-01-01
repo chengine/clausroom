@@ -75,6 +75,7 @@ jobs:
         working-directory: desktop
       - name: Package it for this computer, without an installer
         working-directory: desktop
+        shell: bash # PowerShell splits -c.mac.target
         run: npm run package:unsigned -- --dir -c.mac.target=dir
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
