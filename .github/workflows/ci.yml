@@ -73,10 +73,9 @@ jobs:
         working-directory: desktop
       - run: npm run typecheck
         working-directory: desktop
-      - name: Package it for this computer, without an installer
+      - name: Build the installer, unsigned
         working-directory: desktop
-        shell: bash # PowerShell splits -c.mac.target
-        run: npm run package:unsigned -- --dir -c.mac.target=dir
+        run: npm run package:unsigned
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
       # The app insists on living there.
@@ -87,6 +86,14 @@ jobs:
         run: npm test
         env:
           APP: ${{ matrix.app }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clausroom-${{ runner.os }}
+          path: |
+            desktop/release/clausroom-mac.dmg
+            desktop/release/clausroom-windows.exe
+          if-no-files-found: error
+          retention-days: 14
 
   image:
     name: image
