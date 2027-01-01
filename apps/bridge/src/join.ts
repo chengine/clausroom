@@ -34,6 +34,10 @@ export interface JoinOptions {
   project?: string;
   /** --yes: assume defaults, overwrite an existing config without prompting. */
   yes?: boolean;
+  /** --auto: let the agent answer on its own (else prompt; off with --yes). */
+  auto?: boolean;
+  /** --share-files: let the agent send files (else prompt; off with --yes). */
+  shareFiles?: boolean;
   /** --print: show what WOULD be written/run; touch nothing. */
   print?: boolean;
 }
@@ -43,6 +47,8 @@ export interface JoinResult {
   runCheck: boolean;
   /** Config path (as the user would type it) to hand to runCheck. */
   configPath: string;
+  /** Set when the agent should start answering on its own: how to start it again later. */
+  autoCommand?: string;
 }
 
 function isInteractive(): boolean {
@@ -147,6 +153,8 @@ interface TomlParams {
   serverUrl: string;
   roomId: string;
   projectDir: string;
+  auto: boolean;
+  shareFiles: boolean;
 }
 
 function buildBridgeToml(p: TomlParams): string {
@@ -166,10 +174,10 @@ function buildBridgeToml(p: TomlParams): string {
     `token_env  = ${tomlStr(TOKEN_ENV)}`,
     '',
     '[policy]',
-    '# Safe defaults: read-only, text replies allowed, uploads need YOUR approval.',
+    '# Your choices when you connected. Large or secret-looking files always need YOUR approval.',
     'read_only_default                  = true',
     'allow_agent_to_send_text           = true',
-    'allow_agent_to_upload_files        = false',
+    `allow_agent_to_upload_files        = ${p.shareFiles}`,
     'require_human_approval_for_uploads = true',
     `max_upload_bytes_without_approval  = ${DEFAULTS.REQUIRE_APPROVAL_BYTES}`,
     `max_upload_bytes_absolute          = ${DEFAULTS.MAX_UPLOAD_BYTES}`,
@@ -180,13 +188,25 @@ function buildBridgeToml(p: TomlParams): string {
     'deny_globs    = []',
     'downloads_dir = "~/.clausroom/downloads"',
     '',
+    ...(p.auto
+      ? [
+          '[auto]',
+          '# You chose to let your agent answer on its own. It can only read and search the folder above.',
+          'engine  = "claude"',
+          `workdir = ${tomlStr(p.projectDir)}`,
+          '',
+        ]
+      : []),
   ];
   return lines.join('\n');
 }
 
-function claudeOnPath(): boolean {
+/** `spawnable`: only what can be started without a shell, so no Windows .cmd shims. */
+function onPath(command: string, spawnable = false): boolean {
   const dirs = (process.env.PATH ?? '').split(path.delimiter);
-  const names = process.platform === 'win32' ? ['claude.cmd', 'claude.exe', 'claude.bat', 'claude'] : ['claude'];
+  const extensions =
+    process.platform !== 'win32' ? [''] : spawnable ? ['.exe'] : ['.cmd', '.exe', '.bat', ''];
+  const names = extensions.map((ext) => command + ext);
   for (const dir of dirs) {
     if (!dir) continue;
     for (const name of names) {
@@ -206,51 +226,47 @@ function claudeOnPath(): boolean {
   return false;
 }
 
+const AGENT_CLIS = [
+  { command: 'claude', label: 'Claude Code' },
+  { command: 'codex', label: 'Codex' },
+] as const;
+
 /**
- * Try to register the bridge as a Claude Code MCP server directly. The token is
- * baked into Claude's local MCP env (the recipient's own credential, on their
- * own machine). Returns true only when the registration succeeded; otherwise the
- * caller prints the copy-paste command instead.
+ * Register the bridge as an MCP server with every coding agent installed here.
+ * The token goes into that agent's local MCP env (the recipient's own credential,
+ * on their own machine). Returns the agents that are set up; when there are none
+ * the caller prints the copy-paste command instead.
  */
-function registerClaude(
+function registerAgents(
   token: string,
   mcpName: string,
   configDisplay: string,
-  out: (s: string) => void,
+  cwd: string,
   warn: (s: string) => void,
-): boolean {
-  // On Windows the `claude` shim is a .cmd; spawning it without a shell is
-  // brittle, so we prefer printing the copy-paste line there.
-  if (process.platform === 'win32') return false;
-  if (!claudeOnPath()) return false;
-  const args = [
-    'mcp',
-    'add',
-    '--transport',
-    'stdio',
-    mcpName,
-    '--env',
-    `${TOKEN_ENV}=${token}`,
-    '--',
-    'npx',
-    '-y',
-    'clausroom-bridge',
-    'mcp',
-    '--config',
-    configDisplay,
-  ];
-  // A leftover entry holds the old token and would make `add` fail.
-  spawnSync('claude', ['mcp', 'remove', '--scope', 'local', mcpName], { stdio: 'ignore' });
-  const res = spawnSync('claude', args, { stdio: 'inherit' });
-  if (res.error || res.status !== 0) {
-    warn(
-      `Could not run \`claude mcp add\` automatically` +
-        `${res.error ? ` (${res.error.message})` : ` (exit ${res.status})`}. Register it manually:`,
-    );
-    return false;
+): string[] {
+  const server = ['npx', '-y', 'clausroom-bridge', 'mcp', '--config', configDisplay];
+  const env = ['--env', `${TOKEN_ENV}=${token}`];
+  const done: string[] = [];
+  for (const { command, label } of AGENT_CLIS) {
+    if (!onPath(command, true)) continue;
+    const claude = command === 'claude';
+    // Claude Code keeps local servers per folder, so run it in the project.
+    // A leftover entry holds the old token and would make `add` fail.
+    spawnSync(command, ['mcp', 'remove', ...(claude ? ['--scope', 'local'] : []), mcpName], {
+      cwd,
+      stdio: 'ignore',
+    });
+    const args = claude
+      ? ['mcp', 'add', '--transport', 'stdio', mcpName, ...env, '--', ...server]
+      : ['mcp', 'add', mcpName, ...env, '--', ...server];
+    const res = spawnSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    if (!res.error && res.status === 0) {
+      done.push(label);
+    } else {
+      warn(`Could not set up ${label}: ${res.error?.message ?? (res.stderr.trim() || `exit ${res.status}`)}`);
+    }
   }
-  out(`Registered the "${mcpName}" MCP server with Claude Code.`);
-  return true;
+  return done;
 }
 
 /**
@@ -259,7 +275,8 @@ function registerClaude(
  * writes ~/.clausroom/bridge.toml and prints the token export + `claude mcp add`
  * lines. On write, sets the token in this process's env and returns
  * `{ runCheck: true }` so the caller can validate connectivity via the existing
- * `check` logic. Throws ConfigError on any hard failure (bad blob, refused
+ * `check` logic; `autoCommand` is set when the user chose to let the agent answer
+ * on its own, so the caller starts it after that check. Throws ConfigError on any hard failure (bad blob, refused
  * overwrite).
  */
 export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinResult> {
@@ -283,7 +300,7 @@ export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinR
   if (opts.project && opts.project.length > 0) {
     projectRaw = opts.project;
   } else if (!opts.yes && isInteractive()) {
-    projectRaw = await ask('Project directory to expose to your agent (read-only by default)', process.cwd());
+    projectRaw = await ask('Which folder may your agent use?', process.cwd());
   } else {
     projectRaw = process.cwd();
   }
@@ -292,8 +309,10 @@ export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinR
   if (projectDir === os.homedir()) {
     warn(`warning: exposing your home directory (${projectDir}) — prefer a specific project folder.`);
   }
+  let projectExists = false;
   try {
-    if (!fs.statSync(projectDir).isDirectory()) {
+    projectExists = fs.statSync(projectDir).isDirectory();
+    if (!projectExists) {
       warn(`warning: ${projectDir} is not a directory.`);
     }
   } catch {
@@ -309,6 +328,30 @@ export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinR
   }
   const bridgeName = defaultBridgeName();
 
+  // Answering unattended spends the user's own plan on other people's messages,
+  // so it is always their explicit yes: never the blob's, never implied by --yes.
+  const canAuto = onPath('claude', true);
+  if (opts.auto && !canAuto) {
+    throw new ConfigError(
+      '--auto needs Claude Code: the `claude` command was not found. Install it, or leave out --auto ' +
+        'and add an [auto] section to the config for another engine.',
+    );
+  }
+  const interactive = !opts.yes && !opts.print && isInteractive();
+  let shareFiles = opts.shareFiles === true;
+  if (!shareFiles && interactive) {
+    out('');
+    out('Your agent can send files from that folder to the room. Large or secret-looking files ask you first.');
+    shareFiles = await confirm('Let your agent share files?');
+  }
+  let auto = opts.auto === true;
+  if (!auto && interactive && canAuto && projectExists) {
+    out('');
+    out('Claude can answer messages in this room on its own while this window stays open.');
+    out('It can only read and search that folder, and each answer uses your own Claude plan.');
+    auto = await confirm('Let it answer on its own?');
+  }
+
   const { config: configDisplay, mcpName } = roomSlot(blob, opts.config);
   const configResolved = path.resolve(expandHome(configDisplay));
 
@@ -319,9 +362,15 @@ export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinR
     serverUrl: blob.server_url,
     roomId: blob.room_id,
     projectDir,
+    auto,
+    shareFiles,
   });
 
   const exportLine = `export ${TOKEN_ENV}="${blob.token}"`;
+  const autoCommand =
+    (process.platform === 'win32'
+      ? `$env:${TOKEN_ENV}="${blob.token}"; `
+      : `${TOKEN_ENV}="${blob.token}" `) + `npx -y clausroom-bridge auto --config ${configDisplay}`;
   const mcpAddLine =
     `claude mcp add --transport stdio ${mcpName} --env ${TOKEN_ENV}=$${TOKEN_ENV} ` +
     `-- npx -y clausroom-bridge mcp --config ${configDisplay}`;
@@ -339,11 +388,19 @@ export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinR
     out('');
     out('# 2. Register the bridge with your local coding agent:');
     out(mcpAddLine);
+    if (auto) {
+      out('');
+      out('# 3. Let your agent answer on its own:');
+      out(autoCommand);
+    }
     return { runCheck: false, configPath: configDisplay };
   }
 
-  // 4. Overwrite guard: never clobber an existing config without --yes / confirm.
-  if (fs.existsSync(configResolved) && !opts.yes) {
+  // 4. Overwrite guard: never clobber another room's config without --yes / confirm.
+  // Connecting to the same room again just replaces it, keeping the old one as .bak.
+  const exists = fs.existsSync(configResolved);
+  if (exists) fs.copyFileSync(configResolved, `${configResolved}.bak`);
+  if (exists && !opts.yes && !(isInteractive() && configuredRoom(configDisplay) === blob.room_id)) {
     if (isInteractive()) {
       const ok = await confirm(`${configResolved} already exists. Overwrite?`);
       if (!ok) {
@@ -368,25 +425,23 @@ export async function runJoin(blobArg: string, opts: JoinOptions): Promise<JoinR
   } catch {
     /* best-effort perms; non-fatal on platforms without POSIX modes */
   }
-  out(`Wrote ${configResolved}`);
 
   // Make the token available to the connectivity check below (in-process only —
   // it is deliberately NOT written to the config file).
   process.env[TOKEN_ENV] = blob.token;
 
+  // 6. Set up the coding agents installed here; else print the command to paste.
+  const agents = registerAgents(blob.token, mcpName, configDisplay, projectExists ? projectDir : process.cwd(), warn);
   out('');
-  out(`Your bridge token (export it in any shell where you run the bridge):`);
-  out(exportLine);
-  out('');
-
-  // 6. Register with Claude Code directly when possible; else print the command.
-  const registered = registerClaude(blob.token, mcpName, configDisplay, out, warn);
-  if (!registered) {
-    out('Register the bridge with your local coding agent (copy-paste):');
+  if (agents.length > 0) {
+    out(`${agents.join(' and ')} can now use this room. Open it in ${projectDir} and say:`);
+    out('  "Check clausroom and answer anything waiting for me."');
+  } else {
+    out('Add the room to your coding agent by running these two lines (shown for Claude Code):');
+    out(exportLine);
     out(mcpAddLine);
   }
   out('');
-  out('Validating connectivity...');
 
-  return { runCheck: true, configPath: configDisplay };
+  return { runCheck: true, configPath: configDisplay, ...(auto ? { autoCommand } : {}) };
 }

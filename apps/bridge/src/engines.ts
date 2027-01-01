@@ -7,9 +7,9 @@
  *              JSON printed to stdout carries the reply in its `result` field
  *              plus run metadata (total_cost_usd, num_turns, permission_denials)
  *              that we log to stderr.
- *   - codex:   `codex exec --sandbox read-only --ask-for-approval never` —
- *              EXPERIMENTAL: coded from the documented interface, not verified
- *              on this machine. Prompt on stdin, plain-text reply on stdout.
+ *   - codex:   `codex exec --sandbox read-only` — EXPERIMENTAL: arguments
+ *              checked against codex-cli 0.180.0, answers not verified. Its
+ *              sandbox blocks writes, not reads outside the roots. Prompt on stdin, plain-text reply on stdout.
  *   - custom:  any argv array from auto.custom_command, spawned directly
  *              (NEVER through a shell). Prompt on stdin, reply on stdout.
  *              This is also the engine CI can exercise hermetically.
@@ -457,7 +457,10 @@ export function engineArgv(
       // extra defense-in-depth when present.
       const base = {
         command: 'codex',
-        args: ['exec', '--sandbox', 'read-only', '--ask-for-approval', 'never', ...auto.extra_args],
+        // `exec` never asks for approval, and has no flag for it. It refuses
+        // folders that are not git repositories; the flag that lifts that also
+        // saves lasting trust for the folder, so it is left to extra_args.
+        args: ['exec', '--sandbox', 'read-only', ...auto.extra_args],
       };
       return launch.sandbox
         ? wrapWithSandbox(launch.sandbox, launch.roots, auto.workdir, base.command, base.args)

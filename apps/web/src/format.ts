@@ -83,15 +83,6 @@ export function typeLabel(messageType: string): string {
   return messageType.replaceAll('_', ' ');
 }
 
-/** "Teacher's Agent" -> "teachers-agent" for bridge_name suggestions. */
-export function slugify(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return slug || 'agent';
-}
-
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   const first = parts[0]?.[0] ?? '?';

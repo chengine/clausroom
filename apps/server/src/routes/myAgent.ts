@@ -20,7 +20,6 @@
 import { Router } from 'express';
 import {
   MyAgentRequestSchema,
-  encodeJoinBlob,
   genId,
   newBridgeToken,
   sha256Hex,
@@ -37,7 +36,7 @@ import {
 } from '../db.js';
 import type { ServerConfig } from '../env.js';
 import type { WsHub } from '../ws.js';
-import { h, parse } from './util.js';
+import { h, joinCommand, parse } from './util.js';
 
 /** A fresh bridge (arbt_) token row scoped to one room for one agent user. */
 function bridgeTokenRow(rawToken: string, agentUser: UserRow, roomId: string, now: string): TokenRow {
@@ -127,22 +126,6 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
 
       const participant = toParticipant(participantRow, agentUser);
 
-      // server_url: AGENT_ROOM_PUBLIC_BASE_URL when set, else the request origin.
-      const serverUrl =
-        config.publicBaseUrl ??
-        `${req.protocol}://${req.get('host') ?? `${config.host}:${config.port}`}`;
-      const joinCommand =
-        'npx -y clausroom-bridge join ' +
-        encodeJoinBlob({
-          v: 1,
-          server_url: serverUrl,
-          room_id: room.id,
-          room_name: room.name.slice(0, 200),
-          token: rawToken,
-          // Seed [identity].agent_name in bridge.toml; blob caps this at 100 chars.
-          agent_name: agentUser.display_name.slice(0, 100),
-        });
-
       // participant_updated covers both create and rotate — there is no
       // participant_created frame; a fresh participant surfaces via this frame.
       hub.broadcast(room.id, { type: 'participant_updated', participant });
@@ -150,7 +133,7 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
       res.status(200).json({
         participant,
         bridge_token: rawToken,
-        join_command: joinCommand,
+        join_command: joinCommand(config, req, room, agentUser.display_name, rawToken),
       });
     }),
   );

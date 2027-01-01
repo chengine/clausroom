@@ -598,6 +598,11 @@ async function main() {
         'add Teacher Agent',
       );
       teacherAgentBridgeToken = teacherAgentRes.data.bridge_token;
+      assertEq(
+        decodeJoinBlob(teacherAgentRes.data.join_command.split(' ').pop()).token,
+        teacherAgentBridgeToken,
+        'adding an agent returns its join command',
+      );
       assert(teacherAgentBridgeToken && teacherAgentBridgeToken.startsWith('arbt_'), 'Teacher Agent bridge token missing');
       teacherAgentId = teacherAgentRes.data.participant.user_id;
       assertEq(teacherAgentRes.data.participant.user.owner_user_id, teacherUserId, 'Teacher Agent owner');
@@ -1441,6 +1446,10 @@ async function main() {
           "let input = '';",
           "process.stdin.setEncoding('utf8');",
           'for await (const chunk of process.stdin) input += chunk;',
+          "if (input.slice(input.lastIndexOf('THE MESSAGE TO ANSWER')).includes('Thanks, all done.')) {",
+          "  process.stdout.write('NO_REPLY\\n');",
+          '  process.exit(0);',
+          '}',
           '// Simulate a real engine taking a moment: this keeps the turn-limit',
           '// spam below deterministic (all spam posts land before the first',
           '// spam answer) even on slow CI runners.',
@@ -1540,6 +1549,25 @@ async function main() {
           !/confidence:\s*high/i.test(answer.message.body_markdown),
           'confidence trailer stripped from the body',
         );
+
+        // A reply of NO_REPLY is never posted (contract §13).
+        const closing = expectStatus(
+          await api('POST', `/api/rooms/${room.id}/messages`, {
+            token: student.token,
+            json: { message_type: 'human_message', body_markdown: 'Thanks, all done.' },
+          }),
+          201,
+          'closing message',
+        ).data.message;
+        await daemonLog.waitForLine(
+          new RegExp(`nothing to add to ${closing.id}`),
+          60_000,
+          'daemon staying quiet',
+        );
+        const afterClosing = await api('GET', `/api/rooms/${room.id}/messages?after=${closing.id}`, {
+          token: student.token,
+        });
+        assertEq(afterClosing.data.messages.length, 0, 'NO_REPLY is not posted');
 
         // Spam 4 quick questions: answers 2-4 post, the 5th hits the server
         // turn limit (3 consecutive agent messages) and the daemon must wait
@@ -1820,6 +1848,72 @@ async function main() {
           .includes(second.room_id),
         'second config written',
       );
+      assert(!/^\[auto\]/m.test(toml), '--yes alone must not turn on answering unattended');
+
+      // (4) --auto: refuses without Claude Code; with it, joins and answers on its own.
+      const autoHome = path.join(tmpRoot, 'join-auto-home');
+      const autoBin = path.join(tmpRoot, 'join-auto-bin');
+      await fsp.mkdir(autoHome, { recursive: true });
+      await fsp.mkdir(autoBin, { recursive: true });
+      const autoEnv = {
+        ...inheritedChildEnv(),
+        HOME: autoHome,
+        USERPROFILE: autoHome,
+        PATH: autoBin,
+        Path: autoBin,
+      };
+      const autoArgs = [BRIDGE_ENTRY, 'join', joinBlob, '--project', writeProject, '--yes', '--auto', '--share-files'];
+      const refused = await runNodeCli(autoArgs, autoEnv, 30_000);
+      assertEq(refused.code, 1, '--auto without claude exits 1');
+      assert(/needs Claude Code/.test(refused.stderr), `--auto refusal message; got: ${refused.stderr}`);
+      assert(!fs.existsSync(path.join(autoHome, '.clausroom')), 'a refused --auto writes nothing');
+
+      if (process.platform !== 'win32') {
+        // A stand-in `claude`, shell builtins only: accepts `mcp …`, answers `-p`.
+        await fsp.writeFile(
+          path.join(autoBin, 'claude'),
+          '#!/bin/sh\n[ "$1" = mcp ] && exit 0\nwhile read -r _; do :; done\n' +
+            `echo '{"type":"result","subtype":"success","is_error":false,"result":"Joined and answering."}'\n`,
+          { mode: 0o755 },
+        );
+        const joined = spawn(process.execPath, autoArgs, {
+          env: autoEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        extraProcs.push(joined);
+        joined.stderr.resume();
+        try {
+          await new LineWatcher(joined.stdout, '[join-auto]').waitForLine(
+            /^Your agent is now answering in /,
+            30_000,
+            'join --auto ready',
+          );
+          const asked = expectStatus(
+            await api('POST', `/api/rooms/${room.id}/messages`, {
+              token: student.token,
+              json: { message_type: 'human_message', body_markdown: 'Is anyone there?' },
+            }),
+            201,
+            'question for the joined agent',
+          ).data.message;
+          const reply = await studentProbe.waitFor(
+            (f) =>
+              f.type === 'message_created' &&
+              f.message.reply_to_message_id === asked.id &&
+              f.message.body_markdown === 'Joined and answering.',
+            60_000,
+            'answer from join --auto',
+          );
+          assertEq(reply.message.message_type, 'agent_answer', 'joined agent answers');
+          const autoToml = fs.readFileSync(path.join(autoHome, '.clausroom', 'bridge.toml'), 'utf8');
+          assert(/^engine\s*=\s*"claude"/m.test(autoToml), '[auto] engine written');
+          assert(/allow_agent_to_upload_files\s*=\s*true/.test(autoToml), '--share-files turns uploads on');
+          assert(!/allowed_tools/.test(autoToml), '[auto] keeps the default read-only tools');
+          assert(!autoToml.includes(joinToken), 'token not stored by --auto');
+        } finally {
+          await killChild(joined);
+        }
+      }
     });
 
     await step('join-route-served', async () => {

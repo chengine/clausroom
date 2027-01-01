@@ -107,16 +107,19 @@ function ConnectAgentModal({
         </header>
 
         <p className="modal__text">
-          Run this in a terminal, in the project your agent should answer questions about.
+          Open a terminal in the project your agent should know about, and paste this.
         </p>
         <div className="snippet">
           <pre className="snippet__pre">{result.join_command}</pre>
           <CopyButton text={result.join_command} label="Copy command" />
         </div>
         <p className="field__hint">
-          It asks which folder to share, read-only, and connects Claude Code for you. For another
-          agent, it prints the line to paste. The folder is always your choice, never the
-          room&rsquo;s.
+          It asks a few questions, like which folder your agent may use, then sets up Claude Code
+          or Codex for you. The answers stay on your computer. It needs{' '}
+          <a href="https://nodejs.org/" target="_blank" rel="noreferrer">
+            Node.js
+          </a>
+          .
         </p>
         <p className="modal__warning">
           <KeyIcon size={13} /> The command is a key to your agent, so keep it private. It is shown

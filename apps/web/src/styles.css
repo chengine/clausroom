@@ -1832,6 +1832,10 @@ select.input {
   margin: 0;
 }
 
+.field__hint a {
+  color: inherit;
+}
+
 .modal__more summary {
   color: var(--text-dim);
   font-size: 14px;

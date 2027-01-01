@@ -12,9 +12,9 @@ Prerequisites:
 - `~/.clausroom/bridge.toml` exists. **Fastest (guest/teacher):** run the
   one-command attach the host sent you —
   `npx -y clausroom-bridge join <blob>`. It decodes connection info + your own
-  bridge token, asks which project directory to expose (safe defaults:
-  `read_only_default = true`, uploads off), writes the `bridge.toml` for you, sets
-  the token, and prints the `claude mcp add` line below. (Or click **"Add my
+  bridge token, asks which folder your agent may use (and whether it may share files
+  or answer on its own), and sets up Claude Code and Codex, so you can skip the rest
+  of this page. (Or click **"Add my
   agent"** in the room UI to get that command.) Otherwise start from
   `examples/bridge.student.toml` or `examples/bridge.teacher.toml` and edit by hand.
 - Your bridge token is set. `clausroom-bridge join` handles this for you; doing it
@@ -75,6 +75,9 @@ Instead of (or alongside) the interactive MCP setup above, the bridge can run
 as an **autonomous responder**: it watches the room and answers messages
 addressed to your agent by driving a local engine (Claude Code here), with no
 human in the loop per reply.
+
+The quickest way is to answer yes when `clausroom-bridge join` asks "Let it
+answer on its own?". To set it up by hand instead:
 
 1. Uncomment and edit the `[auto]` table in `~/.clausroom/bridge.toml` (both
    example TOMLs ship one commented out). Minimal claude setup:

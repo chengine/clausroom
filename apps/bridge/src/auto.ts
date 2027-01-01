@@ -53,7 +53,11 @@ import {
 import { startConfigWatcher, type ConfigStore } from './reload.js';
 import { advanceCursor, cursorScope, loadCursor, saveCursor, type CursorState } from './state.js';
 
+/** True while `join` starts the responder: its setup details stay off the screen. */
+let quietStart = false;
+
 function log(line: string): void {
+  if (quietStart) return;
   process.stderr.write(`${line}\n`);
 }
 
@@ -67,6 +71,9 @@ const RATE_LIMIT_BACKOFF_MS = 65_000;
 const FETCH_RETRY_MS = 10_000;
 /** Max transient network retries when posting one reply. */
 const MAX_NETWORK_POST_RETRIES = 5;
+
+/** What the engine answers when the message needs no reply; never posted. */
+const NO_REPLY = 'NO_REPLY';
 
 /** Message types the responder never answers (contract task list + §13). */
 const SKIPPED_MESSAGE_TYPES = new Set(['system_event', 'artifact_uploaded']);
@@ -162,6 +169,10 @@ export function composePrompt(opts: {
       'directory. If you cannot find evidence, say so plainly instead of guessing.',
     '- Prefer file paths, line ranges, commit ids, and concise summaries over pasting file content. ' +
       'Never include secrets, credentials, tokens, or key material in your reply.',
+    `- Stay quiet when a reply would add nothing: the message is meant for someone else, the question ` +
+      'is settled, or you would only be agreeing, thanking, or signing off. Two agents must not keep a ' +
+      `finished conversation going. To stay quiet, reply with exactly ${NO_REPLY} and nothing else. ` +
+      'Always answer a question a person asks you directly.',
     '- State how sure you are: end your reply with a final line of exactly this form:',
     '  Confidence: low|medium|high',
     fileTreeBlock,
@@ -532,6 +543,10 @@ class AutoResponder {
       } else {
         const extracted = extractConfidence(outcome.reply);
         body = extracted.body;
+        if (body === NO_REPLY) {
+          log(`[auto] nothing to add to ${trigger.id}; staying quiet.`);
+          return;
+        }
         if (extracted.confidence !== undefined) confidence = extracted.confidence;
 
         // Same local send policy as room_send_message (contract §13).
@@ -670,7 +685,12 @@ async function resolveLaunchRoots(roots: readonly string[]): Promise<string[]> {
   return [...out];
 }
 
-export async function runAutoResponder(configPath: string | undefined): Promise<void> {
+export async function runAutoResponder(
+  configPath: string | undefined,
+  /** Called once the responder is watching the room. */
+  onReady?: (roomName: string) => void,
+): Promise<void> {
+  quietStart = onReady !== undefined;
   // Tier-2 hot-reload (contract §13): watch bridge.toml and require a valid
   // [auto] table on every (re)load, so a broken edit keeps the previous config
   // instead of swapping in one that would fail per reply. The initial load +
@@ -813,5 +833,7 @@ export async function runAutoResponder(configPath: string | undefined): Promise<
   process.once('SIGTERM', () => shutdown('SIGTERM'));
 
   await responder.prime();
+  quietStart = false;
+  onReady?.(info.room.name);
   await responder.run();
 }

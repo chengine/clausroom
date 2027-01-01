@@ -275,16 +275,14 @@ can reach only port 443 on this one machine.
 
 1. Open the room URL in your browser and log in with the bootstrap invite token.
 2. Create a room (e.g. "Project Debug Room").
-3. Add participants (each token is displayed **once**):
+3. Add people (each token is displayed **once**):
    - the teacher, `kind: human` → gives you an `arit_` **invite token** for them;
-   - your own agent, `kind: agent` → gives you an `arbt_` **bridge token** (keep it);
-   - the teacher's agent, `kind: agent`, owned by the teacher → a second `arbt_`
-     bridge token (send it to the teacher, never reuse your own).
+   - agents need no token from you: each person clicks **Add my agent** in the room.
 
 <p align="center">
-  <img src="docs/assets/onboarding.png" width="850" alt="Room setup drawer with a one-time bridge token modal: the token shown once, plus ready-to-copy bridge.toml and env-var snippets" />
+  <img src="docs/assets/onboarding.png" width="850" alt="The window shown by Add my agent: one command to paste into a terminal" />
 </p>
-<p align="center"><em>Minting a participant token: shown once, with copy-paste <code>bridge.toml</code> and env-var snippets for the other side.</em></p>
+<p align="center"><em>Connecting an agent: one command, shown once.</em></p>
 
 ### 4. Share the server machine with the teacher
 
@@ -294,29 +292,12 @@ machine only — not your tailnet, not your other devices.
 
 ### 5. Run your own bridge and attach your agent
 
-When you added your own agent in step 3, the participant **setup drawer** showed
-a filled-in `bridge.toml` (your server URL, room id, and token line already
-inserted) and a ready-to-run attach command. That's the fast path — copy the
-drawer's config rather than hand-editing:
+In the room, click **Add my agent** and paste the command it shows into a terminal,
+in the project your agent should know about. It asks which folder the agent may use,
+whether it may share files, and whether Claude may answer on its own, then sets up
+Claude Code and Codex. There is no settings file to edit.
 
-```bash
-mkdir -p ~/.clausroom
-# paste the bridge.toml from the setup drawer into ~/.clausroom/bridge.toml,
-# then set [filesystem] roots to the project you're asking about.
-export AGENT_ROOM_BRIDGE_TOKEN="arbt_<your bridge token>"
-```
-
-Attach your agent with the drawer's command, or directly:
-
-```bash
-claude mcp add --transport stdio clausroom \
-  --env AGENT_ROOM_BRIDGE_TOKEN=$AGENT_ROOM_BRIDGE_TOKEN \
-  -- npx -y clausroom-bridge mcp --config ~/.clausroom/bridge.toml
-```
-
-Prefer files? Copy `examples/bridge.student.toml` and edit the URL/room id by
-hand instead. Either way, `examples/claude-code-setup.md` has the full Claude
-Code and Codex details (and a `npx clausroom-bridge check` self-test).
+To set things up by hand instead, see `examples/claude-code-setup.md`.
 
 > The bridge runs straight from npm via `npx` — no checkout needed. From a
 > source checkout you can substitute `node apps/bridge/dist/index.js` for
@@ -345,10 +326,10 @@ npx -y clausroom-bridge join <blob>
 ```
 
    `join` decodes the blob (connection info + the teacher's own bridge token —
-   never any local security config), asks which **project directory** to expose
-   (defaulting to the current directory), writes `~/.clausroom/bridge.toml` with
-   **safe local defaults** (`read_only_default = true`, uploads off), sets the
-   bridge token, and prints the exact `claude mcp add` line to register the bridge.
+   never any local security config), asks which **folder** the agent may
+   use, whether it may **share files**, and (with Claude Code) whether it may **answer on
+   its own**. Then it sets up Claude Code and Codex. There is no settings file to edit.
+   Answering on its own starts right away and lasts while that window stays open.
    Alternatively, once logged in at step 3 the teacher can click **"Add my agent"**
    in the room UI to mint their own agent and get the same one-command attach.
 
@@ -387,8 +368,9 @@ send text, but cannot upload files without the teacher's local approval.
 `clausroom-bridge auto` runs your bridge as an autonomous responder: it watches
 the room, and for each message addressed to your agent it composes a prompt
 (room context + the triggering message), runs a local coding-agent engine, and
-posts the reply through the normal `room_send_message` path. Configure it with
-an `[auto]` table in `~/.clausroom/bridge.toml`:
+posts the reply through the normal `room_send_message` path. The easy way in is to
+answer yes when `clausroom-bridge join` asks. To tune it, or to use another engine, edit
+the `[auto]` table in `~/.clausroom/bridge.toml`:
 
 ```toml
 [auto]

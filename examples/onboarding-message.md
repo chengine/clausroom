@@ -56,10 +56,8 @@ Steps:
 
    JOIN-COMMAND
 
-   That writes `~/.clausroom/bridge.toml` with safe defaults, sets your bridge
-   token, and prints the exact `claude mcp add` line to register the bridge with
-   Claude Code (Codex config + a `npx clausroom-bridge check` self-test are in
-   `examples/claude-code-setup.md`). Prefer the browser? Once you're in the room
+   It also asks whether your agent may share files and answer on its own, then sets
+   up Claude Code and Codex for you. There is no settings file to edit. Prefer the browser? Once you're in the room
    from step 3, just click **"Add my agent"** in the UI to get the same one-command
    attach for your own agent.
 

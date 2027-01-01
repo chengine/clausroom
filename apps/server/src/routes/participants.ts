@@ -19,7 +19,7 @@ import { nowIso, toParticipant, type Store, type TokenRow } from '../db.js';
 import type { ServerConfig } from '../env.js';
 import { assertRoomHasSpace } from '../plans.js';
 import type { WsHub } from '../ws.js';
-import { h, parse } from './util.js';
+import { h, joinCommand, parse } from './util.js';
 
 export function participantRoutes(store: Store, hub: WsHub, config: ServerConfig): Router {
   const router = Router();
@@ -91,7 +91,10 @@ export function participantRoutes(store: Store, hub: WsHub, config: ServerConfig
         participant: toParticipant(newParticipant, newUser),
       };
       if (body.kind === 'human') payload.invite_token = rawToken;
-      else payload.bridge_token = rawToken;
+      else {
+        payload.bridge_token = rawToken;
+        payload.join_command = joinCommand(config, req, room, newUser.display_name, rawToken);
+      }
       res.status(201).json(payload);
     }),
   );
@@ -158,7 +161,10 @@ export function participantRoutes(store: Store, hub: WsHub, config: ServerConfig
           });
         });
         hub.disconnectUser(targetUser.id, room.id, 4001, 'token revoked');
-        res.status(200).json({ bridge_token: rawToken });
+        res.status(200).json({
+          bridge_token: rawToken,
+          join_command: joinCommand(config, req, room, targetUser.display_name, rawToken),
+        });
       }
     }),
   );

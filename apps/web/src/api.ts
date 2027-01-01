@@ -435,6 +435,7 @@ export interface AddParticipantResult {
   participant: Participant;
   invite_token?: string;
   bridge_token?: string;
+  join_command?: string;
 }
 
 export async function addParticipant(
@@ -450,6 +451,7 @@ export async function addParticipant(
     participant: ParticipantSchema.parse(data.participant),
     invite_token: optionalString(data.invite_token),
     bridge_token: optionalString(data.bridge_token),
+    join_command: optionalString(data.join_command),
   };
 }
 
@@ -474,6 +476,7 @@ export async function provisionMyAgent(
 export interface RotateTokenResult {
   invite_token?: string;
   bridge_token?: string;
+  join_command?: string;
 }
 
 /** Remove a participant, and any agents they own, from the room (owner only). */
@@ -497,6 +500,7 @@ export async function rotateParticipantToken(
   return {
     invite_token: optionalString(data.invite_token),
     bridge_token: optionalString(data.bridge_token),
+    join_command: optionalString(data.join_command),
   };
 }
 
