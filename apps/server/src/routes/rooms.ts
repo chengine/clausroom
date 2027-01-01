@@ -9,7 +9,7 @@ import {
   RoomSettingsPatchRequestSchema,
   genId,
 } from '@clausroom/protocol';
-import { forbidden, notFound } from '../errors.js';
+import { forbidden, notFound, validation } from '../errors.js';
 import { getAuth, getRoomCtx, roomGuard } from '../auth.js';
 import {
   effectiveRoomSettings,
@@ -20,6 +20,7 @@ import {
 } from '../db.js';
 import type { ServerConfig } from '../env.js';
 import type { WsHub } from '../ws.js';
+import { assertCanCreateRoom, maxStorageFor } from '../plans.js';
 import { h, parse } from './util.js';
 
 export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Router {
@@ -33,6 +34,10 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
         throw forbidden('Only human session tokens can create rooms.');
       }
       const body = parse(CreateRoomRequestSchema, req.body);
+      if (auth.user.is_guest === 1) {
+        throw forbidden('Sign in first, so that you can always get back to your rooms.');
+      }
+      assertCanCreateRoom(store, config, auth.user);
       const now = nowIso();
       const room = {
         id: genId('room'),
@@ -40,6 +45,7 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
         created_by: auth.user.id,
         created_at: now,
         agents_paused: 0,
+        check_first: body.check_first ? 1 : 0,
         archived_at: null,
         summary_markdown: null,
         summary_updated_by: null,
@@ -78,7 +84,7 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
         participants,
         my_role: participant.role,
         // Top-level max_auto_turns is the room's EFFECTIVE turn limit (identical
-        // to room.effective_settings.max_auto_turns), kept for the sidebar meter.
+        // to room.effective_settings.max_auto_turns), kept for older clients.
         max_auto_turns: effectiveRoomSettings(room, config).max_auto_turns,
         ...(config.publicBaseUrl ? { public_base_url: config.publicBaseUrl } : {}),
       });
@@ -100,6 +106,12 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
       // storage_bytes int > 0; explicit null clears) -> 422 on failure. Omitted
       // fields are left unchanged; an empty body {} is a valid no-op.
       const patch = parse(RoomSettingsPatchRequestSchema, req.body);
+      const maxStorage = maxStorageFor(store, config, room);
+      if ((patch.storage_bytes ?? 0) > maxStorage) {
+        throw validation(
+          `storage_bytes must be at most ${maxStorage}, the limit for this room.`,
+        );
+      }
       store.updateRoomSettings(room.id, patch);
       const updated = store.getRoom(room.id);
       if (!updated) throw notFound('Room not found.');

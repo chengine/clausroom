@@ -1,8 +1,18 @@
 import { useState, type CSSProperties } from 'react';
 import type { Artifact, Message } from '@clausroom/protocol';
-import { fmtTime, humanSize, initials, isArtifactDead, preview, shortSha, typeLabel } from '../format.js';
-import { BotIcon, CheckIcon, DownloadIcon, FileIcon, PersonIcon, ReplyIcon, SparkIcon } from './icons.js';
+import { fmtTime, humanSize, isArtifactDead, preview } from '../format.js';
+import { CheckIcon, DownloadIcon, FileIcon, ReplyIcon, SparkIcon } from './icons.js';
+import { Avatar } from './Avatar.js';
 import { Markdown } from './Markdown.js';
+
+/** The few things about a message worth a label, in plain words. */
+const TYPE_LABELS: Partial<Record<Message['message_type'], string>> = {
+  resolution_summary: 'solved',
+};
+const CONFIDENCE_LABELS = { low: 'not sure', medium: 'fairly sure', high: null };
+
+/** Suggested questions stay open after one is tapped; the options of a decision do not. */
+export const isSuggestions = (choices: readonly string[]) => choices.every((c) => c.trim().endsWith('?'));
 
 interface MessageCardProps {
   message: Message;
@@ -72,30 +82,27 @@ export function MessageCard({
 
   return (
     <article
-      className={`msg-card ${mine ? 'msg-card--mine' : 'msg-card--theirs'}`}
+      className={`msg-card msg-card--${mine ? 'mine' : 'theirs'} msg-card--${isAgent ? 'agent' : 'human'}`}
       data-message-id={message.id}
       style={{ '--pc': color } as CSSProperties}
     >
-      <div className="msg-card__avatar" aria-hidden="true">
-        {initials(message.sender.display_name)}
-        {senderWorking && (
-          <span className="presence-dot presence-dot--on presence-dot--working" title="working…" />
-        )}
-      </div>
+      <Avatar
+        id={message.sender.id}
+        name={message.sender.display_name}
+        isAgent={isAgent}
+        working={senderWorking}
+      />
       <div className="msg-card__main">
         <header className="msg-card__head">
-          <span className="msg-card__sender">
-            <span className="msg-card__kind" title={message.sender.kind}>
-              {isAgent ? <BotIcon size={14} /> : <PersonIcon size={14} />}
+          <span className="msg-card__sender">{message.sender.display_name}</span>
+          {TYPE_LABELS[message.message_type] && (
+            <span className={`type-badge type-badge--${message.message_type}`}>
+              {TYPE_LABELS[message.message_type]}
             </span>
-            {message.sender.display_name}
-          </span>
-          <span className={`type-badge type-badge--${message.message_type}`}>
-            {typeLabel(message.message_type)}
-          </span>
-          {message.confidence && (
+          )}
+          {message.confidence && CONFIDENCE_LABELS[message.confidence] && (
             <span className={`confidence-chip confidence-chip--${message.confidence}`}>
-              {message.confidence} confidence
+              {CONFIDENCE_LABELS[message.confidence]}
             </span>
           )}
           <time className="msg-card__time" dateTime={message.created_at} title={message.created_at}>
@@ -103,9 +110,10 @@ export function MessageCard({
           </time>
         </header>
 
+        <div className="msg-card__bubble">
         {message.recipient_ids.length > 0 && (
           <div className="msg-card__recipients">
-            to: {message.recipient_ids.map((id) => nameOf(id)).join(', ')}
+            to {message.recipient_ids.map((id) => nameOf(id)).join(', ')}
           </div>
         )}
 
@@ -127,7 +135,7 @@ export function MessageCard({
         <Markdown source={message.body_markdown} />
 
         {message.choices && message.choices.length > 0 && (
-          <div className="choice-row" role="group" aria-label="Decision choices">
+          <div className="choice-row" role="group" aria-label={isSuggestions(message.choices) ? 'Questions to ask' : 'Options'}>
             {message.choices.map((choice, i) => {
               const chosen = answeredChoice === choice;
               return (
@@ -155,7 +163,7 @@ export function MessageCard({
                 return (
                   <span key={id} className="artifact-chip artifact-chip--loading">
                     <FileIcon size={14} />
-                    <span className="artifact-chip__name">loading artifact…</span>
+                    <span className="artifact-chip__name">loading file…</span>
                   </span>
                 );
               }
@@ -166,12 +174,12 @@ export function MessageCard({
                   type="button"
                   className={`artifact-chip${dead ? ' artifact-chip--dead' : ''}`}
                   onClick={() => onDownloadArtifact(artifact)}
-                  title={dead ? 'expired or deleted' : `sha256 ${artifact.sha256}`}
+                  title={dead ? 'This file is no longer kept' : `Download ${artifact.filename}`}
                 >
                   <FileIcon size={14} />
                   <span className="artifact-chip__name">{artifact.filename}</span>
                   <span className="artifact-chip__meta">
-                    {humanSize(artifact.size_bytes)} · {dead ? 'expired' : shortSha(artifact.sha256)}
+                    {humanSize(artifact.size_bytes)} {dead && '· no longer kept'}
                   </span>
                   {!dead && <DownloadIcon size={13} className="artifact-chip__dl" />}
                 </button>
@@ -179,6 +187,7 @@ export function MessageCard({
             })}
           </div>
         )}
+        </div>
       </div>
     </article>
   );

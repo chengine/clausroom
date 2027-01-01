@@ -1,5 +1,6 @@
 /**
- * GET  /api/rooms/:id/messages — ascending (created_at, id) page with `after` cursor.
+ * GET  /api/rooms/:id/messages — ascending (created_at, id) page: from the start,
+ *      `after` or `before` a message, or the `latest` ones.
  * POST /api/rooms/:id/messages — post a message; sender derived from the token.
  *
  * Enforcement order (docs/API-CONTRACT.md §4): schema validation ->
@@ -13,26 +14,34 @@ import { HttpError, notFound, validation } from '../errors.js';
 import { getAuth, getRoomCtx, roomGuard } from '../auth.js';
 import { effectiveRoomSettings, toMessage, type Store } from '../db.js';
 import {
+  checkBody,
   countTrailingAgentRun,
-  hasInlineBlob,
   redactSecrets,
   type MessageRateLimiter,
 } from '../policy.js';
-import { createAndBroadcastMessage } from '../messageService.js';
+import { createAndBroadcastMessage, type NewMessageInput } from '../messageService.js';
+import { holdMessage } from './drafts.js';
 import type { WsHub } from '../ws.js';
+import { assertRoomOpen } from '../plans.js';
 import { h, parse } from './util.js';
 import type { ServerConfig } from '../env.js';
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
 
-const ListQuerySchema = z.object({
-  after: z.string().min(1).optional(),
-  limit: z
-    .string()
-    .regex(/^\d+$/, 'limit must be a non-negative integer')
-    .optional(),
-});
+const ListQuerySchema = z
+  .object({
+    after: z.string().min(1).optional(),
+    before: z.string().min(1).optional(),
+    latest: z.literal('true').optional(),
+    limit: z
+      .string()
+      .regex(/^\d+$/, 'limit must be a non-negative integer')
+      .optional(),
+  })
+  .refine((q) => [q.after, q.before, q.latest].filter(Boolean).length <= 1, {
+    message: 'Use only one of after, before and latest.',
+  });
 
 export function messageRoutes(
   store: Store,
@@ -57,14 +66,18 @@ export function messageRoutes(
         }
       }
 
-      let after: { created_at: string; id: string } | null = null;
-      if (query.after !== undefined) {
-        const cursor = store.getMessageInRoom(room.id, query.after);
-        if (!cursor) throw notFound('Unknown `after` message id in this room.');
-        after = { created_at: cursor.created_at, id: cursor.id };
+      const cursorId = query.after ?? query.before;
+      const cursor = cursorId === undefined ? null : store.getMessageInRoom(room.id, cursorId);
+      if (cursor === undefined) {
+        throw notFound(
+          `Unknown \`${query.after ? 'after' : 'before'}\` message id in this room.`,
+        );
       }
 
-      const rows = store.listMessages(room.id, after, limit);
+      const rows =
+        query.before || query.latest
+          ? store.listMessagesBefore(room.id, cursor, limit)
+          : store.listMessages(room.id, cursor, limit);
       res.status(200).json({ messages: rows.map(toMessage) });
     }),
   );
@@ -79,6 +92,8 @@ export function messageRoutes(
         throw new HttpError(403, 'forbidden', 'You do not have permission to send messages in this room.');
       }
 
+      assertRoomOpen(store, config, room);
+
       // Schema validation (sender/sender_id in the body is ignored: the schema
       // strips unknown keys and the sender is always derived from the token).
       const body = parse(PostMessageRequestSchema, req.body);
@@ -92,13 +107,7 @@ export function messageRoutes(
         );
       }
 
-      if (hasInlineBlob(body.body_markdown)) {
-        throw new HttpError(
-          422,
-          'inline_blob',
-          'Do not inline file content; upload an artifact instead.',
-        );
-      }
+      checkBody(body.body_markdown);
 
       const artifactIds = body.artifact_ids ?? [];
       for (const artifactId of artifactIds) {
@@ -159,7 +168,7 @@ export function messageRoutes(
       // validation, before storage and broadcast — the original never
       // persists, and the redacted body is not re-validated against the
       // length/inline-blob rules. `choices` entries are not scanned.
-      const message = createAndBroadcastMessage(store, hub, {
+      const input: NewMessageInput = {
         roomId: room.id,
         sender: auth.user,
         messageType: body.message_type,
@@ -169,8 +178,15 @@ export function messageRoutes(
         replyToMessageId: body.reply_to_message_id ?? null,
         confidence: body.confidence ?? null,
         choices: body.choices ?? null,
-      });
+      };
       rateLimiter.record(auth.user.id);
+
+      const ownerId = auth.user.owner_user_id;
+      if (participant.check_first === 1 && ownerId) {
+        res.status(202).json({ held: true, draft_id: holdMessage(store, hub, ownerId, input).id });
+        return;
+      }
+      const message = createAndBroadcastMessage(store, hub, input);
 
       res.status(201).json({ message });
     }),

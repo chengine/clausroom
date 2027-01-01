@@ -1,25 +1,32 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULTS, type Approval, type Message, type User } from '@clausroom/protocol';
-import { errorText } from '../api.js';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { DEFAULTS, type Message, type User } from '@clausroom/protocol';
+import { authConfig, errorText } from '../api.js';
 import { buildColorMap, colorFor } from '../colors.js';
+import { preview } from '../format.js';
 import { effectiveOrigin } from '../storage.js';
+import { useAttention, type News } from '../useAttention.js';
 import { CONTINUE_MESSAGE_BODY, agentTurnRun, useRoomState } from '../useRoomState.js';
 import type { ConnectionState } from '../ws.js';
-import { ApprovalCard } from './ApprovalCard.js';
+import { ApprovalCard, effectiveStatus, requestText } from './ApprovalCard.js';
 import { Composer } from './Composer.js';
 import { ConnectAgentPanel } from './ConnectAgentPanel.js';
-import { MessageCard } from './MessageCard.js';
+import { DraftCard } from './DraftCard.js';
+import { MessageCard, isSuggestions } from './MessageCard.js';
+import { NotificationSettings } from './NotificationSettings.js';
 import { OwnerDrawer } from './OwnerDrawer.js';
 import { RoomSettings, RoomSettingsButton } from './RoomSettings.js';
 import { Sidebar } from './Sidebar.js';
+import { EmailLinkForm } from './SignInOptions.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import {
   ArrowDownIcon,
   ArrowLeftIcon,
   DownloadIcon,
   PauseIcon,
+  PeopleIcon,
   PlayIcon,
   PlusIcon,
+  XIcon,
 } from './icons.js';
 
 interface RoomViewProps {
@@ -30,9 +37,8 @@ interface RoomViewProps {
   onUnauthorized: (err?: unknown) => void;
 }
 
-type TimelineItem =
-  | { kind: 'message'; id: string; created_at: string; message: Message }
-  | { kind: 'approval'; id: string; created_at: string; approval: Approval };
+/** To tap when nobody has said anything yet and the agent did not introduce itself. */
+const FIRST_QUESTIONS = ['What can you help me with?', 'What is done so far?', 'What is still left to do?'];
 
 const CONN_LABEL: Record<ConnectionState, string> = {
   connecting: 'connecting',
@@ -43,10 +49,13 @@ const CONN_LABEL: Record<ConnectionState, string> = {
 };
 
 export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomViewProps) {
-  const { state, actions } = useRoomState(token, roomId, onUnauthorized);
+  const { state, actions, markSeen } = useRoomState(token, roomId, onUnauthorized);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Narrow screens show either the conversation or the sidebar. */
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pauseBusy, setPauseBusy] = useState(false);
+  const [continueBusy, setContinueBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   // Failures of header/sidebar/timeline actions (pause toggles, export,
   // artifact downloads) surface here instead of being silently swallowed.
@@ -80,29 +89,13 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     [state.messages],
   );
 
-  const items = useMemo<TimelineItem[]>(() => {
-    const merged: TimelineItem[] = [
-      ...state.messages.map<TimelineItem>((m) => ({
-        kind: 'message',
-        id: m.id,
-        created_at: m.created_at,
-        message: m,
-      })),
-      ...state.approvals.map<TimelineItem>((a) => ({
-        kind: 'approval',
-        id: a.id,
-        created_at: a.created_at,
-        approval: a,
-      })),
-    ];
-    merged.sort((a, b) => {
-      if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    });
-    return merged;
-  }, [state.messages, state.approvals]);
+  const items = state.messages;
 
-  const turnRun = useMemo(() => agentTurnRun(state.messages), [state.messages]);
+  const maxTurns =
+    state.room?.effective_settings?.max_auto_turns ?? state.maxAutoTurns ?? DEFAULTS.MAX_AUTO_TURNS;
+  const atTurnLimit =
+    useMemo(() => agentTurnRun(state.messages), [state.messages]) >= maxTurns &&
+    !state.room?.agents_paused;
   const myParticipant = state.participants.find((p) => p.user_id === me.id);
   const canSend = myParticipant?.can_send ?? false;
   const iAmOwner = state.myRole === 'owner';
@@ -113,6 +106,68 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
   const myAgent = state.participants.find(
     (p) => p.user.kind === 'agent' && p.user.owner_user_id === me.id,
   );
+  const agents = state.participants.filter((p) => p.user.kind === 'agent');
+  const pending = state.approvals.filter((a) => effectiveStatus(a) === 'pending');
+  const forMe = pending.filter((a) => a.reviewer_user_id === me.id);
+
+  /** What the room is waiting for, for those who cannot do anything about it. */
+  const waiting = [
+    ...agents
+      .filter((p) => (state.checking[p.user_id] ?? 0) > 0 && p.user.owner_user_id !== me.id)
+      .map((p) => `${nameOf(p.user.owner_user_id ?? '')} is checking an answer from ${p.user.display_name}.`),
+    ...pending
+      .filter((a) => a.reviewer_user_id !== me.id)
+      .map(
+        (a) =>
+          `${nameOf(a.requested_by)} asked ${nameOf(a.reviewer_user_id)} to let it ${requestText(a).replace('your', 'their')}.`,
+      ),
+  ];
+  const lastSpoken = state.messages.findLast((m) => m.message_type !== 'system_event');
+  const allAsleep = agents.length > 0 && !agents.some((p) => state.onlineUserIds.includes(p.user_id));
+  if (allAsleep && lastSpoken?.sender.kind === 'human' && waiting.length + state.drafts.length === 0) {
+    waiting.push(
+      agents.length === 1
+        ? `${agents[0]?.user.display_name} is asleep. It answers when it wakes up.`
+        : 'The agents are asleep. They answer when they wake up.',
+    );
+  }
+
+  const newestDraft = state.drafts.at(-1);
+  const newestRequest = forMe.at(-1);
+  const newestMessage = state.messages.findLast(
+    (m) => m.message_type !== 'system_event' && !myCampIds.has(m.sender.id),
+  );
+  const newsSource = [newestDraft, newestRequest, newestMessage]
+    .filter((n) => n !== undefined)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at))
+    .at(-1);
+  const news = useMemo<News | null>(() => {
+    if (!newsSource) return null;
+    if (newsSource === newestMessage) {
+      return {
+        id: newsSource.id,
+        title: newestMessage.sender.display_name,
+        text: preview(newestMessage.body_markdown, 160),
+      };
+    }
+    return { id: newsSource.id, title: state.room?.name ?? 'clausroom', text: 'Something is waiting for your OK.' };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newsSource?.id]);
+  useAttention({
+    ready: !state.loading && state.conn === 'online',
+    roomName: state.room?.name ?? 'clausroom',
+    newest: news,
+    markSeen,
+  });
+
+  /** A guest who has asked something may want to hear about the answer. */
+  const [emailOffered, setEmailOffered] = useState(false);
+  const [emailDismissed, setEmailDismissed] = useState(false);
+  useEffect(() => {
+    if (me.guest) void authConfig().then((c) => setEmailOffered(c.email), () => undefined);
+  }, [me.guest]);
+  const offerEmail =
+    emailOffered && !emailDismissed && state.messages.some((m) => m.sender.id === me.id);
   const serverUrl = state.publicBaseUrl ?? effectiveOrigin();
 
   const workingSet = useMemo(() => new Set(state.workingUserIds), [state.workingUserIds]);
@@ -127,7 +182,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     for (const m of state.messages) {
       if (m.sender.kind === 'human') {
         for (const card of openCards) {
-          if (!map.has(card.id) && card.choices?.includes(m.body_markdown)) {
+          if (!map.has(card.id) && card.choices && !isSuggestions(card.choices) && card.choices.includes(m.body_markdown)) {
             map.set(card.id, m.body_markdown);
           }
         }
@@ -137,18 +192,21 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     return map;
   }, [state.messages]);
 
-  async function chooseOption(message: Message, choice: string) {
+  async function chooseOption(message: Message | null, choice: string) {
     try {
-      await actions.sendMessage(choice, [], message.id);
+      await actions.sendMessage(choice, [], message?.id);
     } catch (err) {
-      setActionError(`Could not send your choice: ${errorText(err)}`);
+      setActionError(`Could not send that: ${errorText(err)}`);
     }
   }
 
   // --- auto-scroll pinned to bottom, with a "new messages" pill when away ---
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
+  const lastTopRef = useRef(0);
   const prevCountRef = useRef(0);
+  /** Set while a page of earlier messages is on its way. */
+  const olderRef = useRef<{ height: number; firstId: string | undefined } | null>(null);
   const [pinned, setPinned] = useState(true);
   const [unseen, setUnseen] = useState(0);
   const reducedMotion = useMemo(
@@ -166,10 +224,32 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     const el = scrollRef.current;
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
-    pinnedRef.current = nearBottom;
-    setPinned(nearBottom);
+    // Only scrolling up lets go of the bottom: while a smooth scroll is catching
+    // up with a burst of messages, it is briefly far from it too.
+    if (nearBottom || el.scrollTop < lastTopRef.current) {
+      pinnedRef.current = nearBottom;
+      setPinned(nearBottom);
+    }
+    lastTopRef.current = el.scrollTop;
     if (nearBottom) setUnseen(0);
+    if (el.scrollTop < 400 && !pinnedRef.current && state.hasOlder && olderRef.current === null) {
+      olderRef.current = { height: el.scrollHeight, firstId: items[0]?.id };
+      actions.loadOlder().catch((err: unknown) => {
+        olderRef.current = null;
+        setActionError(`Could not load earlier messages: ${errorText(err)}`);
+      });
+    }
   }
+
+  // Earlier messages arrive above: keep what the person is reading in place.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const older = olderRef.current;
+    if (!el || !older || older.firstId === items[0]?.id) return;
+    el.scrollTop += el.scrollHeight - older.height;
+    prevCountRef.current = items.length;
+    olderRef.current = null;
+  }, [items]);
 
   useEffect(() => {
     const prev = prevCountRef.current;
@@ -177,12 +257,36 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     prevCountRef.current = items.length;
     if (delta <= 0) return;
     if (prev === 0 || pinnedRef.current) {
-      scrollToBottom(prev !== 0);
+      // Glide for a new message or two; jump when history has just loaded.
+      scrollToBottom(prev !== 0 && delta <= 3);
     } else {
       setUnseen((u) => u + delta);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items.length]);
+
+  // What shows below the conversation takes room from it: keep the last message in view.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [state.loadError]);
+
+  async function letAgentsContinue() {
+    setContinueBusy(true);
+    setActionError(null);
+    try {
+      await actions.sendMessage(CONTINUE_MESSAGE_BODY, []);
+    } catch (err) {
+      setActionError(`Could not let the agents continue: ${errorText(err)}`);
+    } finally {
+      setContinueBusy(false);
+    }
+  }
 
   async function toggleAllAgents() {
     if (pauseBusy || !state.room) return;
@@ -228,7 +332,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
 
   return (
     <div className="room-screen">
-      <header className="room-header card">
+      <header className="room-header">
         <button type="button" className="btn btn--ghost btn--icon" onClick={onBack} aria-label="Back to rooms">
           <ArrowLeftIcon size={17} />
         </button>
@@ -238,7 +342,6 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
             <span className="conn-pill__dot" />
             {CONN_LABEL[state.conn]}
           </span>
-          <ThemeToggle />
         </div>
         <div className="room-header__actions">
           {state.room && (
@@ -250,24 +353,36 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
               title={state.room.agents_paused ? 'Resume all agents' : 'Pause all agents'}
             >
               {state.room.agents_paused ? <PlayIcon size={14} /> : <PauseIcon size={14} />}
-              {state.room.agents_paused ? 'Resume agents' : 'Pause agents'}
+              <span className="btn__label">{state.room.agents_paused ? 'Resume agents' : 'Pause agents'}</span>
             </button>
           )}
           <button
             type="button"
-            className="btn btn--ghost btn--sm"
+            className="btn btn--ghost btn--sm btn--wide-only"
             disabled={exporting}
+            title="Export transcript"
             onClick={() => void exportTranscript()}
           >
             <DownloadIcon size={14} />
-            {exporting ? 'Exporting…' : 'Export transcript'}
+            <span className="btn__label">{exporting ? 'Exporting…' : 'Export'}</span>
           </button>
           {state.room && <RoomSettingsButton onClick={() => setSettingsOpen(true)} />}
+          <ThemeToggle className="btn--wide-only" />
           {iAmOwner && (
             <button type="button" className="btn btn--primary btn--sm" onClick={() => setDrawerOpen(true)}>
-              <PlusIcon size={14} /> Add participant
+              <PlusIcon size={14} /> <span className="btn__label">Invite</span>
             </button>
           )}
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm sidebar-toggle"
+            aria-expanded={sidebarOpen}
+            aria-controls="room-sidebar"
+            aria-label="People and settings"
+            onClick={() => setSidebarOpen((open) => !open)}
+          >
+            <PeopleIcon size={16} />
+          </button>
         </div>
       </header>
 
@@ -288,7 +403,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         <div className="paused-banner" role="status">
           <PauseIcon size={14} />
           <span>
-            All agents are paused — they cannot send messages until a human resumes them.
+            Agents are paused. They cannot send messages until someone resumes them.
           </span>
           <button
             type="button"
@@ -301,7 +416,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         </div>
       )}
 
-      <div className="room-body">
+      <div className={`room-body${sidebarOpen ? ' room-body--sidebar' : ''}`}>
         <main className="timeline-wrap">
           <div className="timeline" ref={scrollRef} onScroll={handleScroll}>
             {state.loading && (
@@ -312,45 +427,65 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
             )}
             {!state.loading && items.length === 0 && (
               <div className="empty-state">
-                <p className="empty-state__title">The room is quiet</p>
-                <p>Say something below, or address one of the agents to kick things off.</p>
+                {agents.length > 0 ? (
+                  <>
+                    <p className="empty-state__title">What would you like to know?</p>
+                    <p>Tap a question, or write your own below.</p>
+                    <div className="choice-row choice-row--center">
+                      {FIRST_QUESTIONS.map((question) => (
+                        <button
+                          key={question}
+                          type="button"
+                          className="choice-pill"
+                          disabled={!canSend}
+                          onClick={() => void chooseOption(null, question)}
+                        >
+                          {question}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : iAmOwner ? (
+                  <>
+                    <p className="empty-state__title">Two steps and you’re ready</p>
+                    <p>Add your agent, so that it can answer. Then invite someone to ask.</p>
+                    <button type="button" className="btn sidebar-toggle" onClick={() => setSidebarOpen(true)}>
+                      Add my agent
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="empty-state__title">You’re early</p>
+                    <p>No agent is here yet. Write your question below and it will be waiting for them.</p>
+                  </>
+                )}
               </div>
             )}
-            {items.map((item) =>
-              item.kind === 'message' ? (
-                <MessageCard
-                  key={`m-${item.id}`}
-                  message={item.message}
-                  color={colorOf(item.message.sender.id)}
-                  mine={myCampIds.has(item.message.sender.id)}
-                  nameOf={nameOf}
-                  messageById={(id) => messagesById.get(id)}
-                  artifactById={(id) => state.artifacts[id]}
-                  answeredChoice={answeredChoices.get(item.message.id) ?? null}
-                  canChoose={iAmHuman && canSend}
-                  onChoose={(choice) => chooseOption(item.message, choice)}
-                  senderWorking={
-                    item.message.sender.kind === 'agent' && workingSet.has(item.message.sender.id)
-                  }
-                  onDownloadArtifact={(artifact) =>
-                    void actions
-                      .downloadArtifact(artifact)
-                      .catch((err: unknown) =>
-                        setActionError(`Download of ${artifact.filename} failed: ${errorText(err)}`),
-                      )
-                  }
-                />
-              ) : (
-                <div className="timeline__approval" key={`a-${item.id}`}>
-                  <ApprovalCard
-                    approval={item.approval}
-                    meId={me.id}
-                    nameOf={nameOf}
-                    onRespond={actions.respondApproval}
-                  />
-                </div>
-              ),
-            )}
+            {state.hasOlder && <p className="timeline__older">Loading earlier messages…</p>}
+            {items.map((message) => (
+              <MessageCard
+                key={message.id}
+                message={message}
+                color={colorOf(message.sender.id)}
+                mine={myCampIds.has(message.sender.id)}
+                nameOf={nameOf}
+                messageById={(id) => messagesById.get(id)}
+                artifactById={(id) => state.artifacts[id]}
+                answeredChoice={answeredChoices.get(message.id) ?? null}
+                canChoose={iAmHuman && canSend}
+                onChoose={(choice) => chooseOption(message, choice)}
+                senderWorking={
+                  message.sender.kind === 'agent' && workingSet.has(message.sender.id)
+                }
+                onDownloadArtifact={(artifact) =>
+                  void actions
+                    .downloadArtifact(artifact)
+                    .catch((err: unknown) =>
+                      setActionError(`Download of ${artifact.filename} failed: ${errorText(err)}`),
+                    )
+                }
+              />
+            ))}
           </div>
 
           {!pinned && unseen > 0 && (
@@ -365,6 +500,75 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
               <ArrowDownIcon size={13} />
               {unseen} new {unseen === 1 ? 'message' : 'messages'}
             </button>
+          )}
+
+          {(state.drafts.length > 0 || forMe.length > 0) && (
+            <div className="needs-you" role="region" aria-label="Needs you">
+              {state.drafts.map((draft) => (
+                <DraftCard
+                  key={draft.id}
+                  draft={draft}
+                  agentName={nameOf(draft.agent_user_id)}
+                  replyTo={draft.reply_to_message_id ? messagesById.get(draft.reply_to_message_id) : undefined}
+                  onRespond={actions.respondDraft}
+                />
+              ))}
+              {forMe.map((approval) => (
+                <ApprovalCard
+                  key={approval.id}
+                  approval={approval}
+                  agentName={nameOf(approval.requested_by)}
+                  onRespond={actions.respondApproval}
+                />
+              ))}
+            </div>
+          )}
+
+          {waiting.length > 0 && (
+            <div className="waiting-for" role="status">
+              {waiting.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </div>
+          )}
+
+          {offerEmail && (
+            <div className="offer-email">
+              <EmailLinkForm
+                label="Want an email when someone answers?"
+                button="Email me"
+                token={token}
+                sent="Open the link in the email and we will tell you about new answers."
+              />
+              <button
+                type="button"
+                className="btn btn--ghost btn--icon"
+                aria-label="No thanks"
+                onClick={() => setEmailDismissed(true)}
+              >
+                <XIcon size={16} />
+              </button>
+            </div>
+          )}
+
+          {atTurnLimit && (
+            <div className="keep-going" role="status">
+              <span>
+                {iAmHuman && canSend
+                  ? 'The agents have been talking for a while. Keep going?'
+                  : 'The agents have been talking for a while. They are waiting for a person to reply.'}
+              </span>
+              {iAmHuman && canSend && (
+                <button
+                  type="button"
+                  className="btn btn--primary btn--sm"
+                  disabled={continueBusy}
+                  onClick={() => void letAgentsContinue()}
+                >
+                  <PlayIcon size={13} /> Keep going
+                </button>
+              )}
+            </div>
           )}
 
           <Composer
@@ -383,25 +587,20 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
           workingUserIds={workingSet}
           meId={me.id}
           iAmHuman={iAmHuman}
+          iAmOwner={iAmOwner}
           canSend={canSend}
           colorOf={colorOf}
           nameOf={nameOf}
+          hasAgent={!!myAgent}
           agentPanel={
             iAmHumanParticipant ? (
-              <ConnectAgentPanel hasAgent={!!myAgent} onProvision={actions.provisionMyAgent} />
+              <ConnectAgentPanel hasAgent={!!myAgent} quiet={!iAmOwner} onProvision={actions.provisionMyAgent} />
             ) : null
           }
-          turnRun={turnRun}
-          maxTurns={
-            state.room?.effective_settings?.max_auto_turns ??
-            state.maxAutoTurns ??
-            DEFAULTS.MAX_AUTO_TURNS
-          }
-          approvals={state.approvals}
           onUpdateSummary={actions.updateSummary}
-          onContinue={() => actions.sendMessage(CONTINUE_MESSAGE_BODY, [])}
           onSetParticipantPaused={actions.setParticipantPaused}
-          onRespondApproval={actions.respondApproval}
+          onSetCheckFirst={actions.setCheckFirst}
+          notifications={<NotificationSettings token={token} roomId={roomId} />}
           onActionError={setActionError}
         />
       </div>
@@ -417,6 +616,9 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         nameOf={nameOf}
         onAddParticipant={actions.addParticipant}
         onRotateToken={actions.rotateToken}
+        onRemoveParticipant={actions.removeParticipant}
+        onCreateLink={actions.createRoomInvite}
+        onRevokeLinks={actions.revokeRoomInvites}
       />
 
       <RoomSettings
@@ -425,6 +627,10 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
         room={state.room}
         canEdit={iAmOwner}
         onUpdate={actions.updateRoomSettings}
+        onDelete={async () => {
+          await actions.deleteRoom();
+          onBack();
+        }}
       />
     </div>
   );

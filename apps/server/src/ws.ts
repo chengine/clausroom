@@ -4,6 +4,7 @@
  * Close codes (docs/API-CONTRACT.md §8): 4001 bad/missing/expired token,
  * 4003 not a participant / bridge token for a different room, 4004 unknown room.
  * Client -> server frames: {"type":"ping"} (answered with pong) and
+ * {"type":"seen"} (a person has the room in front of them) and
  * {"type":"status","state":"working"|"idle"} (agent activity report — honored
  * only for agent-kind users, silently ignored otherwise). Everything else gets
  * an error frame. All mutations happen over REST.
@@ -13,6 +14,7 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   DEFAULTS,
+  WS_SUBPROTOCOL,
   WsClientFrameSchema,
   type ActivityState,
   type UserKind,
@@ -27,6 +29,7 @@ interface Conn {
   roomId: string;
   userId: string;
   userKind: UserKind;
+  tokenId: string;
   isAlive: boolean;
 }
 
@@ -44,6 +47,8 @@ export class WsHub {
    */
   private readonly activity = new Map<string, NodeJS.Timeout>();
   private heartbeat: NodeJS.Timeout | null = null;
+  /** Called when a room has something new that people may be told about. */
+  onNews: (roomId: string) => void = () => undefined;
 
   constructor(
     private readonly store: Store,
@@ -67,11 +72,27 @@ export class WsHub {
 
   /** Send a frame to every open socket in the room. */
   broadcast(roomId: string, frame: WsServerFrame): void {
+    this.send(roomId, frame, () => true);
+  }
+
+  /** Send a frame to some people's sockets in the room. */
+  sendTo(roomId: string, userIds: readonly string[], frame: WsServerFrame): void {
+    this.send(roomId, frame, (c) => userIds.includes(c.userId));
+  }
+
+  /** Tell the room how many of an agent's messages its owner has yet to check. */
+  broadcastChecking(roomId: string, agentId: string): void {
+    const count = this.store.listDrafts(roomId).filter((d) => d.agent_id === agentId).length;
+    this.broadcast(roomId, { type: 'checking', agent_user_id: agentId, count });
+  }
+
+  private send(roomId: string, frame: WsServerFrame, match: (conn: Conn) => boolean): void {
+    if (['message_created', 'draft_created', 'approval_created'].includes(frame.type)) this.onNews(roomId);
     const conns = this.rooms.get(roomId);
     if (!conns || conns.size === 0) return;
     const payload = JSON.stringify(frame);
     for (const conn of conns) {
-      if (conn.ws.readyState === WebSocket.OPEN) conn.ws.send(payload);
+      if (match(conn) && conn.ws.readyState === WebSocket.OPEN) conn.ws.send(payload);
     }
   }
 
@@ -80,6 +101,39 @@ export class WsHub {
     const conns = this.rooms.get(roomId);
     if (!conns) return [];
     return [...new Set([...conns].map((c) => c.userId))];
+  }
+
+  /**
+   * Close a user's open sockets after their access was revoked, in one room or
+   * (roomId null) everywhere. They leave the room synchronously, so no later
+   * broadcast can reach them even while the close handshake is in flight.
+   */
+  disconnectUser(userId: string, roomId: string | null, code: 4001 | 4003, reason: string): void {
+    this.disconnect(
+      (c) => c.userId === userId && (roomId === null || c.roomId === roomId),
+      code,
+      reason,
+    );
+  }
+
+  /** Close the sockets opened with one token (sign-out on one device). */
+  disconnectToken(tokenId: string, code: 4001, reason: string): void {
+    this.disconnect((c) => c.tokenId === tokenId, code, reason);
+  }
+
+  /** Close every socket in a deleted room. */
+  disconnectRoom(roomId: string, code: 4004, reason: string): void {
+    this.disconnect((c) => c.roomId === roomId, code, reason);
+  }
+
+  private disconnect(match: (conn: Conn) => boolean, code: number, reason: string): void {
+    const matched = [...this.rooms.values()].flatMap((conns) => [...conns].filter(match));
+    // Everyone leaves first, so no leaving socket hears about the others.
+    for (const conn of matched) this.rooms.get(conn.roomId)?.delete(conn);
+    for (const conn of matched) {
+      this.announceLeft(conn);
+      conn.ws.close(code, reason);
+    }
   }
 
   close(): void {
@@ -96,7 +150,11 @@ export class WsHub {
 
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL): void {
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const token = url.searchParams.get('token') ?? '';
+      // Browsers offer the token as a second subprotocol, which keeps it out of
+      // the URL (and so out of proxy logs). Bridges still use the query string.
+      const offered = (req.headers['sec-websocket-protocol'] ?? '').split(',').map((s) => s.trim());
+      const token =
+        (offered[0] === WS_SUBPROTOCOL ? offered[1] : url.searchParams.get('token')) ?? '';
       const roomId = url.searchParams.get('room_id') ?? '';
 
       const auth = resolveApiToken(this.store, token, this.config.sessionTtlDays);
@@ -123,18 +181,24 @@ export class WsHub {
         return;
       }
 
-      this.register(ws, room.id, auth.user.id, auth.user.kind);
+      this.register(ws, room.id, auth.user.id, auth.user.kind, auth.tokenRow.id);
     });
   }
 
-  private register(ws: WebSocket, roomId: string, userId: string, userKind: UserKind): void {
+  private register(
+    ws: WebSocket,
+    roomId: string,
+    userId: string,
+    userKind: UserKind,
+    tokenId: string,
+  ): void {
     let conns = this.rooms.get(roomId);
     if (!conns) {
       conns = new Set<Conn>();
       this.rooms.set(roomId, conns);
     }
     const before = this.presence(roomId);
-    const conn: Conn = { ws, roomId, userId, userKind, isAlive: true };
+    const conn: Conn = { ws, roomId, userId, userKind, tokenId, isAlive: true };
     conns.add(conn);
 
     ws.on('pong', () => {
@@ -154,12 +218,15 @@ export class WsHub {
     const participants = this.store
       .listParticipants(roomId)
       .map(({ participant, user }) => toParticipant(participant, user));
+    const checking: Record<string, number> = {};
+    for (const d of this.store.listDrafts(roomId)) checking[d.agent_id] = (checking[d.agent_id] ?? 0) + 1;
     const hello: WsServerFrame = {
       type: 'hello',
       room: toRoom(room, this.config),
       participants,
       presence: this.presence(roomId),
       latest_message_id: this.store.latestMessageId(roomId),
+      checking,
     };
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(hello));
 
@@ -171,7 +238,12 @@ export class WsHub {
     const conns = this.rooms.get(conn.roomId);
     if (!conns || !conns.has(conn)) return;
     conns.delete(conn);
-    if (conns.size === 0) this.rooms.delete(conn.roomId);
+    this.announceLeft(conn);
+  }
+
+  /** Update presence and activity after a socket was taken out of its room. */
+  private announceLeft(conn: Conn): void {
+    if (this.rooms.get(conn.roomId)?.size === 0) this.rooms.delete(conn.roomId);
     const stillOnline = this.presence(conn.roomId).includes(conn.userId);
     if (!stillOnline) {
       this.broadcastPresence(conn.roomId);
@@ -185,6 +257,8 @@ export class WsHub {
   }
 
   private onClientFrame(conn: Conn, data: unknown): void {
+    // A disconnected user's frames can still arrive during the close handshake.
+    if (conn.ws.readyState !== WebSocket.OPEN) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(String(data));
@@ -196,7 +270,7 @@ export class WsHub {
     if (!frame.success) {
       this.sendError(
         conn.ws,
-        'Unsupported client frame; only {"type":"ping"} and {"type":"status"} are accepted.',
+        'Unsupported client frame; only {"type":"ping"}, {"type":"status"} and {"type":"seen"} are accepted.',
       );
       return;
     }
@@ -205,6 +279,10 @@ export class WsHub {
         const pong: WsServerFrame = { type: 'pong' };
         conn.ws.send(JSON.stringify(pong));
       }
+      return;
+    }
+    if (frame.data.type === 'seen') {
+      if (conn.userKind === 'human') this.store.markSeen(conn.roomId, conn.userId);
       return;
     }
     // status frame: honored only for agent-kind users; silently ignored

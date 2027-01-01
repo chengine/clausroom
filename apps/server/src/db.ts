@@ -9,6 +9,7 @@ import type {
   Approval,
   ApprovalStatus,
   Artifact,
+  Draft,
   Message,
   Participant,
   Role,
@@ -50,6 +51,8 @@ export interface UserRow {
   kind: UserKind;
   is_admin: number;
   owner_user_id: string | null;
+  /** 1 for someone who joined with a room link and a name only. */
+  is_guest: number;
   created_at: string;
 }
 
@@ -59,6 +62,8 @@ export interface RoomRow {
   created_by: string;
   created_at: string;
   agents_paused: number;
+  /** Default for the check_first flag of agents that join. */
+  check_first: number;
   archived_at: string | null;
   summary_markdown: string | null;
   summary_updated_by: string | null;
@@ -81,6 +86,33 @@ export interface ParticipantRow {
   can_send: number;
   can_upload: number;
   paused: number;
+  /** Agents: messages wait as drafts until the owner has checked them. */
+  check_first: number;
+}
+
+/** An agent's message waiting for its owner. */
+export interface DraftRow {
+  id: string;
+  room_id: string;
+  agent_id: string;
+  reviewer_user_id: string;
+  recipient_ids_json: string;
+  message_type: string;
+  body_markdown: string;
+  artifact_ids_json: string;
+  reply_to_message_id: string | null;
+  confidence: string | null;
+  choices_json: string | null;
+  created_at: string;
+}
+
+export interface EmailLinkRow {
+  token_hash: string;
+  email: string;
+  room_invite: string | null;
+  /** The guest who asked, so that the address is added to them. */
+  user_id: string | null;
+  expires_at: string;
 }
 
 export interface MessageRow {
@@ -133,6 +165,8 @@ export interface ApprovalRow {
   expires_at: string | null;
   /** Set when an approved artifact_upload approval is used by an upload (single-use). */
   consumed_at: string | null;
+  /** 1 when only the reviewer and the agent may see it (check_first agents). */
+  private: number;
 }
 
 export interface TokenRow {
@@ -148,6 +182,30 @@ export interface TokenRow {
   revoked_at: string | null;
 }
 
+/** Paddle's latest word on one subscription. */
+export interface SubscriptionRow {
+  id: string;
+  user_id: string;
+  customer_id: string;
+  status: string;
+  /** When a cancellation already requested takes effect. */
+  ends_at: string | null;
+  occurred_at: string;
+}
+
+export interface RoomInviteRow {
+  id: string;
+  room_id: string;
+  token_hash: string;
+  role: 'human' | 'observer';
+  created_by: string;
+  created_at: string;
+  expires_at: string;
+  max_uses: number;
+  uses: number;
+  revoked_at: string | null;
+}
+
 // ---------------------------------------------------------------------------
 // Row -> protocol mappers
 // ---------------------------------------------------------------------------
@@ -159,6 +217,7 @@ export function toUser(row: UserRow): User {
     kind: row.kind,
     is_admin: row.is_admin === 1,
     owner_user_id: row.owner_user_id,
+    guest: row.is_guest === 1,
     created_at: row.created_at,
   };
 }
@@ -175,7 +234,12 @@ export function effectiveRoomSettings(row: RoomRow, config: ServerConfig): RoomE
   return {
     max_auto_turns: row.max_auto_turns ?? config.maxAutoTurns,
     retention_days: row.retention_days ?? config.artifactRetentionDays,
-    storage_bytes: row.storage_bytes ?? config.roomStorageBytes,
+    // Capped here as well as in PATCH, so overrides stored before the ceiling
+    // existed (or before it was lowered) cannot exceed it.
+    storage_bytes: Math.min(
+      row.storage_bytes ?? config.roomStorageBytes,
+      config.maxRoomStorageBytes,
+    ),
   };
 }
 
@@ -186,6 +250,7 @@ export function toRoom(row: RoomRow, config: ServerConfig): Room {
     created_by: row.created_by,
     created_at: row.created_at,
     agents_paused: row.agents_paused === 1,
+    check_first: row.check_first === 1,
     archived_at: row.archived_at,
     summary_markdown: row.summary_markdown,
     summary_updated_by: row.summary_updated_by,
@@ -205,6 +270,7 @@ export function toParticipant(row: ParticipantRow, user: UserRow): Participant {
     can_send: row.can_send === 1,
     can_upload: row.can_upload === 1,
     paused: row.paused === 1,
+    check_first: row.check_first === 1,
     user: toUser(user),
   };
 }
@@ -241,6 +307,19 @@ export function toMessage(row: MessageJoinedRow): Message {
     artifact_ids: parseJsonArray(row.artifact_ids_json),
     reply_to_message_id: row.reply_to_message_id,
     confidence: (row.confidence as Message['confidence']) ?? null,
+    choices: parseChoices(row.choices_json),
+    created_at: row.created_at,
+  };
+}
+
+export function toDraft(row: DraftRow): Draft {
+  return {
+    id: row.id,
+    room_id: row.room_id,
+    agent_user_id: row.agent_id,
+    message_type: row.message_type as Draft['message_type'],
+    body_markdown: row.body_markdown,
+    reply_to_message_id: row.reply_to_message_id,
     choices: parseChoices(row.choices_json),
     created_at: row.created_at,
   };
@@ -378,6 +457,65 @@ CREATE TABLE IF NOT EXISTS tokens (
   revoked_at   TEXT
 );
 
+CREATE TABLE IF NOT EXISTS identities (
+  provider    TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  created_at  TEXT NOT NULL,
+  PRIMARY KEY (provider, provider_id)
+);
+
+CREATE TABLE IF NOT EXISTS room_invites (
+  id         TEXT PRIMARY KEY,
+  room_id    TEXT NOT NULL REFERENCES rooms(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  role       TEXT NOT NULL CHECK (role IN ('human','observer')),
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  max_uses   INTEGER NOT NULL,
+  uses       INTEGER NOT NULL DEFAULT 0,
+  revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  customer_id TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  ends_at     TEXT,
+  occurred_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drafts (
+  id                  TEXT PRIMARY KEY,
+  room_id             TEXT NOT NULL REFERENCES rooms(id),
+  agent_id            TEXT NOT NULL REFERENCES users(id),
+  reviewer_user_id    TEXT NOT NULL REFERENCES users(id),
+  recipient_ids_json  TEXT NOT NULL,
+  message_type        TEXT NOT NULL,
+  body_markdown       TEXT NOT NULL,
+  artifact_ids_json   TEXT NOT NULL,
+  reply_to_message_id TEXT REFERENCES messages(id),
+  confidence          TEXT,
+  choices_json        TEXT,
+  created_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_links (
+  token_hash  TEXT PRIMARY KEY,
+  email       TEXT NOT NULL,
+  room_invite TEXT,
+  user_id     TEXT REFERENCES users(id),
+  expires_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_drafts_room ON drafts(room_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_user ON subscriptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_rooms_created_by ON rooms(created_by, created_at);
+CREATE INDEX IF NOT EXISTS idx_identities_user ON identities(user_id);
+CREATE INDEX IF NOT EXISTS idx_room_invites_room ON room_invites(room_id);
+CREATE INDEX IF NOT EXISTS idx_users_owner ON users(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_room_order ON messages(room_id, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_artifacts_room_order ON artifacts(room_id, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_approvals_room_order ON approvals(room_id, created_at, id);
@@ -420,6 +558,18 @@ export class Store {
     this.addColumnIfMissing('rooms', 'max_auto_turns', 'INTEGER');
     this.addColumnIfMissing('rooms', 'retention_days', 'REAL');
     this.addColumnIfMissing('rooms', 'storage_bytes', 'INTEGER');
+    // Guests, "check with me first" (§4a) and notifications (§1c).
+    this.addColumnIfMissing('users', 'is_guest', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumnIfMissing('rooms', 'check_first', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumnIfMissing('room_participants', 'check_first', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumnIfMissing('room_participants', 'last_seen_at', 'TEXT');
+    this.addColumnIfMissing('room_participants', 'notified_at', 'TEXT');
+    this.addColumnIfMissing('room_participants', 'mail_off', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumnIfMissing('room_participants', 'mail_token', 'TEXT');
+    this.addColumnIfMissing('approvals', 'private', 'INTEGER NOT NULL DEFAULT 0');
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_participants_mail ON room_participants(mail_token) WHERE mail_token IS NOT NULL',
+    );
   }
 
   /** Migration-safe ALTER TABLE … ADD COLUMN guarded by a pragma table_info check. */
@@ -466,16 +616,322 @@ export class Store {
       .all() as UserRow[];
   }
 
-  insertUser(row: UserRow): void {
+  insertUser(row: Omit<UserRow, 'is_guest'> & { is_guest?: number }): void {
     this.db
       .prepare(
-        `INSERT INTO users (id, display_name, email, kind, is_admin, owner_user_id, created_at)
-         VALUES (@id, @display_name, @email, @kind, @is_admin, @owner_user_id, @created_at)`,
+        `INSERT INTO users (id, display_name, email, kind, is_admin, owner_user_id, is_guest, created_at)
+         VALUES (@id, @display_name, @email, @kind, @is_admin, @owner_user_id, @is_guest, @created_at)`,
+      )
+      .run({ is_guest: 0, ...row });
+  }
+
+  // --- accounts --------------------------------------------------------------
+
+  getUserByIdentity(provider: string, providerId: string): UserRow | undefined {
+    return this.db
+      .prepare(
+        `SELECT u.* FROM identities i JOIN users u ON u.id = i.user_id
+         WHERE i.provider = ? AND i.provider_id = ?`,
+      )
+      .get(provider, providerId) as UserRow | undefined;
+  }
+
+  /** Does nothing when someone already has that identity. */
+  insertIdentity(provider: string, providerId: string, userId: string, ts: string): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO identities (provider, provider_id, user_id, created_at) VALUES (?, ?, ?, ?)')
+      .run(provider, providerId, userId, ts);
+  }
+
+  /** True if the person signs in themselves, rather than with an owner's invite. */
+  hasIdentity(userId: string): boolean {
+    return (
+      this.db.prepare('SELECT 1 FROM identities WHERE user_id = ? LIMIT 1').get(userId) !== undefined
+    );
+  }
+
+  setUserEmail(userId: string, email: string): void {
+    this.db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, userId);
+  }
+
+  setDisplayName(userId: string, name: string): void {
+    this.db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(name, userId);
+  }
+
+  /** A guest who added a way to sign in is an ordinary account from then on. */
+  clearGuest(userId: string): void {
+    this.db.prepare('UPDATE users SET is_guest = 0 WHERE id = ?').run(userId);
+  }
+
+  /**
+   * Hand everything a guest has to the account they turned out to have already.
+   * Run inside a transaction. The guest's row stays, nameless and without a login.
+   */
+  mergeGuest(guestId: string, accountId: string): void {
+    const rooms = 'SELECT room_id FROM room_participants WHERE user_id = ?';
+    for (const [table, column] of [
+      ['messages', 'sender_id'],
+      ['artifacts', 'uploaded_by'],
+      ['approvals', 'reviewer_user_id'],
+      ['drafts', 'reviewer_user_id'],
+    ]) {
+      this.db
+        .prepare(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ? AND room_id IN (${rooms})`)
+        .run(accountId, guestId, guestId);
+    }
+    this.db.prepare('UPDATE users SET owner_user_id = ? WHERE owner_user_id = ?').run(accountId, guestId);
+    this.db
+      .prepare('UPDATE OR IGNORE room_participants SET user_id = ? WHERE user_id = ?')
+      .run(accountId, guestId);
+    this.db.prepare('DELETE FROM room_participants WHERE user_id = ?').run(guestId);
+    this.anonymizeAccount(guestId);
+  }
+
+  // --- emailed sign-in links ---------------------------------------------------
+
+  insertEmailLink(row: EmailLinkRow): void {
+    this.db.prepare('DELETE FROM email_links WHERE expires_at < ?').run(nowIso());
+    this.db
+      .prepare(
+        `INSERT INTO email_links (token_hash, email, room_invite, user_id, expires_at)
+         VALUES (@token_hash, @email, @room_invite, @user_id, @expires_at)`,
       )
       .run(row);
   }
 
+  /** The link for a token, which stops working now. */
+  takeEmailLink(tokenHash: string): EmailLinkRow | undefined {
+    return this.db
+      .prepare('DELETE FROM email_links WHERE token_hash = ? AND expires_at >= ? RETURNING *')
+      .get(tokenHash, nowIso()) as EmailLinkRow | undefined;
+  }
+
+  // --- drafts --------------------------------------------------------------------
+
+  insertDraft(row: DraftRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO drafts (id, room_id, agent_id, reviewer_user_id, recipient_ids_json, message_type,
+                             body_markdown, artifact_ids_json, reply_to_message_id, confidence, choices_json, created_at)
+         VALUES (@id, @room_id, @agent_id, @reviewer_user_id, @recipient_ids_json, @message_type,
+                 @body_markdown, @artifact_ids_json, @reply_to_message_id, @confidence, @choices_json, @created_at)`,
+      )
+      .run(row);
+  }
+
+  listDrafts(roomId: string): DraftRow[] {
+    return this.db
+      .prepare('SELECT * FROM drafts WHERE room_id = ? ORDER BY created_at ASC, id ASC')
+      .all(roomId) as DraftRow[];
+  }
+
+  /** True if it was still there, so that two answers cannot both count. */
+  deleteDraft(id: string): boolean {
+    return this.db.prepare('DELETE FROM drafts WHERE id = ?').run(id).changes === 1;
+  }
+
+  // --- notifications ---------------------------------------------------------------
+
+  markSeen(roomId: string, userId: string): void {
+    this.db
+      .prepare('UPDATE room_participants SET last_seen_at = ? WHERE room_id = ? AND user_id = ?')
+      .run(nowIso(), roomId, userId);
+  }
+
+  /** What a person has not seen in a room; their own agents' messages do not count. */
+  unseenMessages(roomId: string, userId: string): MessageJoinedRow[] {
+    return this.db
+      .prepare(
+        `${MESSAGE_JOIN_SELECT}
+         WHERE m.room_id = ? AND m.sender_id <> ? AND m.message_type <> 'system_event'
+           AND (u.owner_user_id IS NULL OR u.owner_user_id <> ?)
+           AND m.created_at > COALESCE((SELECT last_seen_at FROM room_participants
+                                        WHERE room_id = m.room_id AND user_id = ?), '')
+         ORDER BY m.created_at DESC, m.id DESC LIMIT 50`,
+      )
+      .all(roomId, userId, userId, userId) as MessageJoinedRow[];
+  }
+
+  /** Drafts and live approval requests that wait for this person. */
+  countWaitingFor(roomId: string, userId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT (SELECT COUNT(*) FROM drafts WHERE room_id = @roomId AND reviewer_user_id = @userId)
+              + (SELECT COUNT(*) FROM approvals WHERE room_id = @roomId AND reviewer_user_id = @userId
+                   AND status = 'pending' AND expires_at > @now) AS n`,
+      )
+      .get({ roomId, userId, now: nowIso() }) as { n: number };
+    return row.n;
+  }
+
+  /** True if something that waits for this person arrived after they last looked. */
+  hasUnseenWork(roomId: string, userId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM room_participants p WHERE p.room_id = @roomId AND p.user_id = @userId AND (
+             EXISTS (SELECT 1 FROM drafts d WHERE d.room_id = @roomId AND d.reviewer_user_id = @userId
+                     AND d.created_at > COALESCE(p.last_seen_at, ''))
+             OR EXISTS (SELECT 1 FROM approvals a WHERE a.room_id = @roomId AND a.reviewer_user_id = @userId
+                     AND a.status = 'pending' AND a.expires_at > @now AND a.created_at > COALESCE(p.last_seen_at, '')))`,
+        )
+        .get({ roomId, userId, now: nowIso() }) !== undefined
+    );
+  }
+
+  /** People with an address who have been in the room since their last email about it. */
+  listMailable(roomId: string): Array<{ user_id: string; email: string }> {
+    return this.db
+      .prepare(
+        `SELECT p.user_id, u.email FROM room_participants p JOIN users u ON u.id = p.user_id
+         WHERE p.room_id = ? AND u.kind = 'human' AND u.email IS NOT NULL AND p.mail_off = 0
+           AND (p.notified_at IS NULL OR p.notified_at <= p.last_seen_at)`,
+      )
+      .all(roomId) as Array<{ user_id: string; email: string }>;
+  }
+
+  /** Record that an email is going out; returns the token of its "turn off" link. */
+  markNotified(roomId: string, userId: string, freshToken: string): string {
+    const row = this.db
+      .prepare(
+        `UPDATE room_participants SET notified_at = ?, mail_token = COALESCE(mail_token, ?)
+         WHERE room_id = ? AND user_id = ? RETURNING mail_token`,
+      )
+      .get(nowIso(), freshToken, roomId, userId) as { mail_token: string };
+    return row.mail_token;
+  }
+
+  getMailSetting(roomId: string, userId: string): boolean {
+    const row = this.db
+      .prepare('SELECT mail_off FROM room_participants WHERE room_id = ? AND user_id = ?')
+      .get(roomId, userId) as { mail_off: number } | undefined;
+    return row?.mail_off === 0;
+  }
+
+  setMailSetting(roomId: string, userId: string, on: boolean): void {
+    this.db
+      .prepare('UPDATE room_participants SET mail_off = ? WHERE room_id = ? AND user_id = ?')
+      .run(on ? 0 : 1, roomId, userId);
+  }
+
+  turnMailOff(mailToken: string): void {
+    this.db.prepare('UPDATE room_participants SET mail_off = 1 WHERE mail_token = ?').run(mailToken);
+  }
+
+  roomsActiveSince(ts: string): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT room_id FROM messages WHERE created_at > ?
+         UNION SELECT room_id FROM drafts WHERE created_at > ?`,
+      )
+      .all(ts, ts) as Array<{ room_id: string }>;
+    return rows.map((r) => r.room_id);
+  }
+
+  /**
+   * Delete a person's credentials and personal details. The user rows stay, so
+   * messages they left in other people's rooms keep a (nameless) sender.
+   */
+  anonymizeAccount(userId: string): void {
+    this.db
+      .prepare('DELETE FROM tokens WHERE user_id IN (SELECT id FROM users WHERE id = ? OR owner_user_id = ?)')
+      .run(userId, userId);
+    this.db.prepare('DELETE FROM identities WHERE user_id = ?').run(userId);
+    this.db.prepare('DELETE FROM email_links WHERE user_id = ?').run(userId);
+    this.db
+      .prepare("UPDATE users SET display_name = 'Deleted agent' WHERE owner_user_id = ?")
+      .run(userId);
+    this.db
+      .prepare("UPDATE users SET display_name = 'Deleted user', email = NULL WHERE id = ?")
+      .run(userId);
+  }
+
+  // --- subscriptions -----------------------------------------------------------
+
+  /** Events can arrive late or twice, so an older one never replaces a newer one. */
+  saveSubscription(row: SubscriptionRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO subscriptions (id, user_id, customer_id, status, ends_at, occurred_at)
+         VALUES (@id, @user_id, @customer_id, @status, @ends_at, @occurred_at)
+         ON CONFLICT (id) DO UPDATE SET customer_id = excluded.customer_id, status = excluded.status,
+           ends_at = excluded.ends_at, occurred_at = excluded.occurred_at
+         WHERE excluded.occurred_at >= subscriptions.occurred_at`,
+      )
+      .run(row);
+  }
+
+  getSubscription(id: string): SubscriptionRow | undefined {
+    return this.db.prepare('SELECT * FROM subscriptions WHERE id = ?').get(id) as SubscriptionRow | undefined;
+  }
+
+  /** Live ones first, then the most recent. */
+  listSubscriptions(userId: string): SubscriptionRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM subscriptions WHERE user_id = ?
+         ORDER BY status = 'canceled', occurred_at DESC`,
+      )
+      .all(userId) as SubscriptionRow[];
+  }
+
+  /** past_due keeps access while Paddle retries the card. */
+  hasPaidSubscription(userId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "SELECT 1 FROM subscriptions WHERE user_id = ? AND status IN ('active', 'trialing', 'past_due') LIMIT 1",
+        )
+        .get(userId) !== undefined
+    );
+  }
+
+  /** Rooms the person owns; with `olderThan`, only those made before that room. */
+  countOwnedRooms(userId: string, olderThan?: RoomRow): number {
+    const before = olderThan ?? { created_at: '\uffff', id: '' };
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM rooms
+         WHERE created_by = ? AND (created_at < ? OR (created_at = ? AND id < ?))`,
+      )
+      .get(userId, before.created_at, before.created_at, before.id) as { n: number };
+    return row.n;
+  }
+
+  // --- room links --------------------------------------------------------------
+
+  insertRoomInvite(row: RoomInviteRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO room_invites (id, room_id, token_hash, role, created_by, created_at,
+                                   expires_at, max_uses, uses, revoked_at)
+         VALUES (@id, @room_id, @token_hash, @role, @created_by, @created_at,
+                 @expires_at, @max_uses, @uses, @revoked_at)`,
+      )
+      .run(row);
+  }
+
+  getRoomInviteByHash(tokenHash: string): RoomInviteRow | undefined {
+    return this.db.prepare('SELECT * FROM room_invites WHERE token_hash = ?').get(tokenHash) as
+      | RoomInviteRow
+      | undefined;
+  }
+
+  countRoomInviteUse(id: string): void {
+    this.db.prepare('UPDATE room_invites SET uses = uses + 1 WHERE id = ?').run(id);
+  }
+
+  revokeRoomInvites(roomId: string, ts: string): void {
+    this.db
+      .prepare('UPDATE room_invites SET revoked_at = ? WHERE room_id = ? AND revoked_at IS NULL')
+      .run(ts, roomId);
+  }
+
   // --- tokens --------------------------------------------------------------
+
+  revokeToken(id: string, ts: string): void {
+    this.db.prepare('UPDATE tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(ts, id);
+  }
 
   insertToken(row: TokenRow): void {
     this.db
@@ -535,14 +991,32 @@ export class Store {
   insertRoom(row: RoomRow): void {
     this.db
       .prepare(
-        `INSERT INTO rooms (id, name, created_by, created_at, agents_paused, archived_at,
+        `INSERT INTO rooms (id, name, created_by, created_at, agents_paused, check_first, archived_at,
                             summary_markdown, summary_updated_by, summary_updated_at,
                             max_auto_turns, retention_days, storage_bytes)
-         VALUES (@id, @name, @created_by, @created_at, @agents_paused, @archived_at,
+         VALUES (@id, @name, @created_by, @created_at, @agents_paused, @check_first, @archived_at,
                  @summary_markdown, @summary_updated_by, @summary_updated_at,
                  @max_auto_turns, @retention_days, @storage_bytes)`,
       )
       .run(row);
+  }
+
+  /**
+   * Delete a room and everything in it. Agent users go too: each one exists for
+   * a single room. Run inside a transaction.
+   */
+  deleteRoom(roomId: string): void {
+    // Rows below reference each other (replies, artifact approvals).
+    this.db.pragma('defer_foreign_keys = ON');
+    const agents = this.listParticipants(roomId).filter(({ user }) => user.kind === 'agent');
+    for (const table of ['drafts', 'messages', 'artifacts', 'approvals', 'room_invites', 'tokens', 'room_participants']) {
+      this.db.prepare(`DELETE FROM ${table} WHERE room_id = ?`).run(roomId);
+    }
+    this.db.prepare('DELETE FROM rooms WHERE id = ?').run(roomId);
+    for (const { user } of agents) {
+      this.db.prepare('DELETE FROM tokens WHERE user_id = ?').run(user.id);
+      this.db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+    }
   }
 
   getRoom(id: string): RoomRow | undefined {
@@ -620,13 +1094,13 @@ export class Store {
 
   // --- participants ----------------------------------------------------------
 
-  insertParticipant(row: ParticipantRow): void {
+  insertParticipant(row: Omit<ParticipantRow, 'check_first'> & { check_first?: number }): void {
     this.db
       .prepare(
-        `INSERT INTO room_participants (room_id, user_id, role, can_send, can_upload, paused)
-         VALUES (@room_id, @user_id, @role, @can_send, @can_upload, @paused)`,
+        `INSERT INTO room_participants (room_id, user_id, role, can_send, can_upload, paused, check_first, last_seen_at)
+         VALUES (@room_id, @user_id, @role, @can_send, @can_upload, @paused, @check_first, @last_seen_at)`,
       )
-      .run(row);
+      .run({ check_first: 0, ...row, last_seen_at: nowIso() });
   }
 
   getParticipant(roomId: string, userId: string): ParticipantRow | undefined {
@@ -638,10 +1112,10 @@ export class Store {
   listParticipants(roomId: string): Array<{ participant: ParticipantRow; user: UserRow }> {
     const rows = this.db
       .prepare(
-        `SELECT p.room_id, p.user_id, p.role, p.can_send, p.can_upload, p.paused,
+        `SELECT p.room_id, p.user_id, p.role, p.can_send, p.can_upload, p.paused, p.check_first,
                 u.id AS u_id, u.display_name AS u_display_name, u.email AS u_email,
                 u.kind AS u_kind, u.is_admin AS u_is_admin,
-                u.owner_user_id AS u_owner_user_id, u.created_at AS u_created_at
+                u.owner_user_id AS u_owner_user_id, u.is_guest AS u_is_guest, u.created_at AS u_created_at
          FROM room_participants p JOIN users u ON u.id = p.user_id
          WHERE p.room_id = ?
          ORDER BY u.created_at ASC, u.id ASC`,
@@ -654,6 +1128,7 @@ export class Store {
         u_kind: UserKind;
         u_is_admin: number;
         u_owner_user_id: string | null;
+        u_is_guest: number;
         u_created_at: string;
       }
     >;
@@ -665,6 +1140,7 @@ export class Store {
         can_send: r.can_send,
         can_upload: r.can_upload,
         paused: r.paused,
+        check_first: r.check_first,
       },
       user: {
         id: r.u_id,
@@ -673,9 +1149,46 @@ export class Store {
         kind: r.u_kind,
         is_admin: r.u_is_admin,
         owner_user_id: r.u_owner_user_id,
+        is_guest: r.u_is_guest,
         created_at: r.u_created_at,
       },
     }));
+  }
+
+  setCheckFirst(roomId: string, userId: string, on: boolean): void {
+    this.db
+      .prepare('UPDATE room_participants SET check_first = ? WHERE room_id = ? AND user_id = ?')
+      .run(on ? 1 : 0, roomId, userId);
+  }
+
+  removeParticipant(roomId: string, userId: string): void {
+    this.db.prepare('DELETE FROM drafts WHERE room_id = ? AND agent_id = ?').run(roomId, userId);
+    this.db
+      .prepare('DELETE FROM room_participants WHERE room_id = ? AND user_id = ?')
+      .run(roomId, userId);
+  }
+
+  /** True if the user is in any room that `ownerId` does not own. */
+  isInRoomNotOwnedBy(userId: string, ownerId: string): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM room_participants p
+           WHERE p.user_id = ? AND NOT EXISTS (
+             SELECT 1 FROM room_participants o
+             WHERE o.room_id = p.room_id AND o.user_id = ? AND o.role = 'owner')
+           LIMIT 1`,
+        )
+        .get(userId, ownerId) !== undefined
+    );
+  }
+
+  isInAnyRoom(userId: string): boolean {
+    return (
+      this.db
+        .prepare('SELECT 1 FROM room_participants WHERE user_id = ? LIMIT 1')
+        .get(userId) !== undefined
+    );
   }
 
   setParticipantPaused(roomId: string, userId: string, paused: boolean): void {
@@ -723,11 +1236,21 @@ export class Store {
       .all(roomId, limit) as MessageJoinedRow[];
   }
 
-  /** Every message in the room, ascending (created_at, id) — used by export. */
-  listAllMessages(roomId: string): MessageJoinedRow[] {
-    return this.db
-      .prepare(`${MESSAGE_JOIN_SELECT} WHERE m.room_id = ? ORDER BY m.created_at ASC, m.id ASC`)
-      .all(roomId) as MessageJoinedRow[];
+  /** The newest page, or the page just before a cursor message; still ascending. */
+  listMessagesBefore(
+    roomId: string,
+    before: { created_at: string; id: string } | null,
+    limit: number,
+  ): MessageJoinedRow[] {
+    const bound = before ?? { created_at: '\uffff', id: '' };
+    const rows = this.db
+      .prepare(
+        `${MESSAGE_JOIN_SELECT}
+         WHERE m.room_id = ? AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
+         ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+      )
+      .all(roomId, bound.created_at, bound.created_at, bound.id, limit) as MessageJoinedRow[];
+    return rows.reverse();
   }
 
   latestMessageId(roomId: string): string | null {
@@ -813,9 +1336,9 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO approvals (id, room_id, requested_by, reviewer_user_id, approval_type,
-                                payload_json, status, created_at, resolved_at, expires_at, consumed_at)
+                                payload_json, status, created_at, resolved_at, expires_at, consumed_at, private)
          VALUES (@id, @room_id, @requested_by, @reviewer_user_id, @approval_type,
-                 @payload_json, @status, @created_at, @resolved_at, @expires_at, @consumed_at)`,
+                 @payload_json, @status, @created_at, @resolved_at, @expires_at, @consumed_at, @private)`,
       )
       .run(row);
   }

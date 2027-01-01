@@ -7,6 +7,8 @@ import {
   ApiErrorSchema,
   ApprovalSchema,
   ArtifactSchema,
+  BillingSchema,
+  DraftSchema,
   MessageSchema,
   MyAgentResponseSchema,
   ParticipantSchema,
@@ -17,10 +19,13 @@ import {
   type Approval,
   type ApprovalStatus,
   type Artifact,
+  type Billing,
+  type Draft,
   type Message,
   type MyAgentResponse,
   type Participant,
   type PostMessageRequest,
+  type RespondDraftRequest,
   type Role,
   type Room,
   type RoomSettingsPatchRequest,
@@ -105,7 +110,7 @@ function optionalNumber(value: unknown): number | undefined {
 // ---------------------------------------------------------------------------
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   token?: string | null;
   body?: unknown;
 }
@@ -171,9 +176,220 @@ export async function login(inviteToken: string): Promise<LoginResponse> {
   };
 }
 
+export interface AuthConfig {
+  /** Ways to sign in that the server offers. */
+  github: boolean;
+  google: boolean;
+  email: boolean;
+  /** The server has public pricing and terms pages. */
+  site: boolean;
+  /** Folder holding the desktop app's installers, when the app is offered. */
+  appDownloads?: string;
+}
+
+export async function authConfig(): Promise<AuthConfig> {
+  const data = asRecord(await request('/api/auth/config'), 'auth config');
+  return {
+    github: data.github === true,
+    google: data.google === true,
+    email: data.email === true,
+    site: data.site === true,
+    appDownloads: optionalString(data.app_downloads),
+  };
+}
+
+export async function getBilling(token: string): Promise<Billing> {
+  return BillingSchema.parse(await request('/api/billing', { token }));
+}
+
+/** Leave for the checkout, or for the page where a subscription is managed. */
+export async function openBilling(token: string, page: 'checkout' | 'portal'): Promise<void> {
+  const data = asRecord(
+    await request(`/api/billing/${page}`, { method: 'POST', token, body: {} }),
+    'billing',
+  );
+  window.location.assign(String(data.url));
+}
+
+/** Leave for GitHub or Google. The room link, if any, is handed back after sign-in. */
+export async function startSignIn(provider: 'github' | 'google', roomInvite?: string): Promise<void> {
+  const data = asRecord(
+    await request(`/api/auth/${provider}/start`, {
+      method: 'POST',
+      body: roomInvite ? { room_invite: roomInvite } : {},
+    }),
+    'sign-in',
+  );
+  window.location.assign(asString(data.url, 'url'));
+}
+
+/** Email a sign-in link. A guest's `token` ties the address to what they have so far. */
+export async function emailSignInLink(
+  email: string,
+  opts: { token?: string | null; roomInvite?: string } = {},
+): Promise<void> {
+  await request('/api/auth/email/start', {
+    method: 'POST',
+    token: opts.token,
+    body: { email, ...(opts.roomInvite ? { room_invite: opts.roomInvite } : {}) },
+  });
+}
+
+export async function finishEmailSignIn(
+  token: string,
+): Promise<LoginResponse & { room_invite?: string }> {
+  const data = asRecord(
+    await request('/api/auth/email/finish', { method: 'POST', body: { token } }),
+    'sign-in',
+  );
+  return {
+    session_token: asString(data.session_token, 'session_token'),
+    user: UserSchema.parse(data.user),
+    room_invite: optionalString(data.room_invite),
+  };
+}
+
+export interface InvitePreview {
+  roomName: string;
+  ownerName?: string;
+  agentNames: string[];
+}
+
+export async function previewInvite(roomInvite: string): Promise<InvitePreview> {
+  const data = asRecord(
+    await request('/api/invites/preview', { method: 'POST', body: { room_invite: roomInvite } }),
+    'invite',
+  );
+  return {
+    roomName: asString(data.room_name, 'room_name'),
+    ownerName: optionalString(data.owner_name),
+    agentNames: Array.isArray(data.agent_names) ? data.agent_names.map(String) : [],
+  };
+}
+
+/** Join a room with its link and a name, without an account. */
+export async function joinAsGuest(
+  roomInvite: string,
+  displayName: string,
+): Promise<LoginResponse & { room: Room }> {
+  const data = asRecord(
+    await request('/api/invites/guest', {
+      method: 'POST',
+      body: { room_invite: roomInvite, display_name: displayName },
+    }),
+    'join room',
+  );
+  return {
+    session_token: asString(data.session_token, 'session_token'),
+    user: UserSchema.parse(data.user),
+    room: RoomSchema.parse(data.room),
+  };
+}
+
+export async function renameMe(token: string, displayName: string): Promise<User> {
+  const data = asRecord(
+    await request('/api/me', { method: 'PATCH', token, body: { display_name: displayName } }),
+    'name',
+  );
+  return UserSchema.parse(data.user);
+}
+
+/** Emails about one room. */
+export interface RoomEmails {
+  available: boolean;
+  address?: string;
+  on: boolean;
+}
+
+export async function getRoomEmails(token: string, roomId: string): Promise<RoomEmails> {
+  const data = asRecord(await request(`/api/rooms/${roomId}/notifications`, { token }), 'emails');
+  return { available: data.available === true, address: optionalString(data.address), on: data.on === true };
+}
+
+export async function setRoomEmails(token: string, roomId: string, on: boolean): Promise<void> {
+  await request(`/api/rooms/${roomId}/notifications`, { method: 'PUT', token, body: { on } });
+}
+
+// --- messages of my agent that wait for me (contract §4a) ---
+
+export async function getDrafts(token: string, roomId: string): Promise<Draft[]> {
+  const data = asRecord(await request(`/api/rooms/${roomId}/drafts`, { token }), 'drafts');
+  return DraftSchema.array().parse(data.drafts);
+}
+
+export async function respondDraft(
+  token: string,
+  roomId: string,
+  draftId: string,
+  body: RespondDraftRequest,
+): Promise<void> {
+  await request(`/api/rooms/${roomId}/drafts/${draftId}/respond`, { method: 'POST', token, body });
+}
+
+export async function setCheckFirst(
+  token: string,
+  roomId: string,
+  checkFirst: boolean,
+): Promise<Participant> {
+  const data = asRecord(
+    await request(`/api/rooms/${roomId}/my-agent`, {
+      method: 'PATCH',
+      token,
+      body: { check_first: checkFirst },
+    }),
+    'agent',
+  );
+  return ParticipantSchema.parse(data.participant);
+}
+
+/** Revoke this session on the server. */
+export async function logout(token: string): Promise<void> {
+  await request('/api/auth/logout', { method: 'POST', token });
+}
+
+export async function deleteAccount(token: string): Promise<void> {
+  await request('/api/me', { method: 'DELETE', token });
+}
+
+export async function deleteRoom(token: string, roomId: string): Promise<void> {
+  await request(`/api/rooms/${roomId}`, { method: 'DELETE', token });
+}
+
+/** Mint a shareable room link token (owner only). */
+export async function createRoomInvite(
+  token: string,
+  roomId: string,
+): Promise<{ room_invite: string; expires_at: string }> {
+  const data = asRecord(
+    await request(`/api/rooms/${roomId}/invites`, { method: 'POST', token, body: {} }),
+    'room link',
+  );
+  return {
+    room_invite: asString(data.room_invite, 'room_invite'),
+    expires_at: asString(data.expires_at, 'expires_at'),
+  };
+}
+
+/** Turn off every link for the room (owner only). */
+export async function revokeRoomInvites(token: string, roomId: string): Promise<void> {
+  await request(`/api/rooms/${roomId}/invites`, { method: 'DELETE', token });
+}
+
+export async function acceptRoomInvite(token: string, roomInvite: string): Promise<Room> {
+  const data = asRecord(
+    await request('/api/invites/accept', { method: 'POST', token, body: { room_invite: roomInvite } }),
+    'join room',
+  );
+  return RoomSchema.parse(data.room);
+}
+
 export interface RoomMembership {
   room: Room;
   my_role: Role;
+  last?: { sender: string; text: string; at: string };
+  unread: number;
+  /** Things in the room that wait for the caller's decision. */
+  waiting: number;
 }
 
 export interface MeResponse {
@@ -188,14 +404,23 @@ export async function me(token: string): Promise<MeResponse> {
     user: UserSchema.parse(data.user),
     rooms: roomsRaw.map((entry) => {
       const rec = asRecord(entry, 'rooms[]');
-      return { room: RoomSchema.parse(rec.room), my_role: RoleSchema.parse(rec.my_role) };
+      const last = rec.last_message ? asRecord(rec.last_message, 'last_message') : null;
+      return {
+        room: RoomSchema.parse(rec.room),
+        my_role: RoleSchema.parse(rec.my_role),
+        ...(last
+          ? { last: { sender: String(last.sender_name), text: String(last.text), at: String(last.created_at) } }
+          : {}),
+        unread: optionalNumber(rec.unread) ?? 0,
+        waiting: optionalNumber(rec.waiting) ?? 0,
+      };
     }),
   };
 }
 
-export async function createRoom(token: string, name: string): Promise<Room> {
+export async function createRoom(token: string, name: string, checkFirst: boolean): Promise<Room> {
   const data = asRecord(
-    await request('/api/rooms', { method: 'POST', token, body: { name } }),
+    await request('/api/rooms', { method: 'POST', token, body: { name, check_first: checkFirst } }),
     'create room',
   );
   return RoomSchema.parse(data.room);
@@ -207,7 +432,7 @@ export interface RoomDetail {
   my_role: Role;
   /** Optional: servers may expose AGENT_ROOM_PUBLIC_BASE_URL for UI snippets. */
   public_base_url?: string;
-  /** Effective AGENT_ROOM_MAX_AUTO_TURNS (the turn-budget meter denominator). */
+  /** Effective AGENT_ROOM_MAX_AUTO_TURNS (agents stop after this many). */
   max_auto_turns?: number;
 }
 
@@ -261,15 +486,12 @@ export async function patchRoomSettings(
 export async function getMessages(
   token: string,
   roomId: string,
-  after?: string,
-  limit?: number,
+  page: { after: string } | { before: string } | { latest: 'true' },
+  limit: number,
 ): Promise<Message[]> {
-  const params = new URLSearchParams();
-  if (after) params.set('after', after);
-  if (limit !== undefined) params.set('limit', String(limit));
-  const qs = params.toString();
+  const qs = new URLSearchParams({ ...page, limit: String(limit) }).toString();
   const data = asRecord(
-    await request(`/api/rooms/${roomId}/messages${qs ? `?${qs}` : ''}`, { token }),
+    await request(`/api/rooms/${roomId}/messages?${qs}`, { token }),
     'messages',
   );
   return MessagesArraySchema.parse(data.messages);
@@ -358,6 +580,7 @@ export interface AddParticipantResult {
   participant: Participant;
   invite_token?: string;
   bridge_token?: string;
+  join_command?: string;
 }
 
 export async function addParticipant(
@@ -373,6 +596,7 @@ export async function addParticipant(
     participant: ParticipantSchema.parse(data.participant),
     invite_token: optionalString(data.invite_token),
     bridge_token: optionalString(data.bridge_token),
+    join_command: optionalString(data.join_command),
   };
 }
 
@@ -397,6 +621,16 @@ export async function provisionMyAgent(
 export interface RotateTokenResult {
   invite_token?: string;
   bridge_token?: string;
+  join_command?: string;
+}
+
+/** Remove a participant, and any agents they own, from the room (owner only). */
+export async function removeParticipant(
+  token: string,
+  roomId: string,
+  userId: string,
+): Promise<void> {
+  await request(`/api/rooms/${roomId}/participants/${userId}`, { method: 'DELETE', token });
 }
 
 export async function rotateParticipantToken(
@@ -411,6 +645,7 @@ export async function rotateParticipantToken(
   return {
     invite_token: optionalString(data.invite_token),
     bridge_token: optionalString(data.bridge_token),
+    join_command: optionalString(data.join_command),
   };
 }
 

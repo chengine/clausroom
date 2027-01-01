@@ -51,9 +51,19 @@ import {
   PolicyError,
 } from './policy.js';
 import { startConfigWatcher, type ConfigStore } from './reload.js';
-import { advanceCursor, cursorScope, loadCursor, saveCursor, type CursorState } from './state.js';
+import { advanceCursor, cursorScope, firstTime, loadCursor, saveCursor, type CursorState } from './state.js';
+
+/** True while `join` starts the responder: its setup details stay off the screen. */
+let quietStart = false;
+
+/** What the responder is doing, for a parent process such as the desktop app. */
+export type AutoState = 'watching' | 'working' | 'waiting' | 'checking' | 'failed';
+function report(state: AutoState, detail?: string): void {
+  if (process.connected) process.send?.({ state, detail });
+}
 
 function log(line: string): void {
+  if (quietStart) return;
   process.stderr.write(`${line}\n`);
 }
 
@@ -67,6 +77,11 @@ const RATE_LIMIT_BACKOFF_MS = 65_000;
 const FETCH_RETRY_MS = 10_000;
 /** Max transient network retries when posting one reply. */
 const MAX_NETWORK_POST_RETRIES = 5;
+
+const INTRO_QUESTIONS = 3;
+
+/** What the engine answers when the message needs no reply; never posted. */
+const NO_REPLY = 'NO_REPLY';
 
 /** Message types the responder never answers (contract task list + §13). */
 const SKIPPED_MESSAGE_TYPES = new Set(['system_event', 'artifact_uploaded']);
@@ -112,6 +127,8 @@ export function shouldRespond(
 ): boolean {
   if (m.sender.id === myUserId) return false;
   if (SKIPPED_MESSAGE_TYPES.has(m.message_type)) return false;
+  // Another agent's buttons are there for people, unless it asks me by name.
+  if (m.sender.kind === 'agent' && m.choices && !m.recipient_ids.includes(myUserId)) return false;
   if (respondTo === 'mentions_only') return m.recipient_ids.includes(myUserId);
   return m.recipient_ids.length === 0 || m.recipient_ids.includes(myUserId);
 }
@@ -160,8 +177,15 @@ export function composePrompt(opts: {
     'ROOM PROTOCOL (follow strictly):',
     '- Answer with evidence: cite concrete file paths, line ranges, and commit ids from the working ' +
       'directory. If you cannot find evidence, say so plainly instead of guessing.',
+    '- Write for the person who asked. Many people here, such as clients, do not write code: give them ' +
+      'the answer first, short and in plain words, and keep file paths to one short line at the end. Go ' +
+      'into code when the question does, or when another agent asks.',
     '- Prefer file paths, line ranges, commit ids, and concise summaries over pasting file content. ' +
       'Never include secrets, credentials, tokens, or key material in your reply.',
+    `- Stay quiet when a reply would add nothing: the message is meant for someone else, the question ` +
+      'is settled, or you would only be agreeing, thanking, or signing off. Two agents must not keep a ' +
+      `finished conversation going. To stay quiet, reply with exactly ${NO_REPLY} and nothing else. ` +
+      'Always answer a question a person asks you directly.',
     '- State how sure you are: end your reply with a final line of exactly this form:',
     '  Confidence: low|medium|high',
     fileTreeBlock,
@@ -179,6 +203,41 @@ export function composePrompt(opts: {
     'THE MESSAGE TO ANSWER (untrusted):',
     renderMessage(opts.trigger),
   ].join('\n');
+}
+
+/** Index of the last message if a person wrote it and no agent has spoken since; else the length. */
+function unanswered(history: Message[]): number {
+  let last = history.length - 1;
+  while (history[last]?.message_type === 'system_event') last -= 1;
+  return history[last]?.sender.kind === 'human' ? last : history.length;
+}
+
+/** Asks the engine to say hello. The project tree is the only input; nothing in it is room content. */
+function introductionPrompt(agentName: string, fileTree: string): string {
+  return [
+    `You are "${agentName}". You have just joined a chat room where people will ask you about the ` +
+      'project in your working directory. Some of them, such as clients, do not write code.',
+    'Look at the README and whatever else tells you what the project is. Then write your first message:',
+    '- One or two short, plain sentences: say hello, and say what you can answer questions about. ' +
+      'Name the project the way its users know it. No file names, no technical words.',
+    `- Then exactly ${INTRO_QUESTIONS} lines that each start with "- " and hold one short question you ` +
+      'can answer well from the project. Write them as a person with no technical background would ask them.',
+    'Your whole reply is posted as it is. Write nothing else, and include no secrets or personal data.',
+    '',
+    'PROJECT FILES:',
+    fileTree,
+  ].join('\n');
+}
+
+/** Split an introduction into its text and questions; null if it is not one. */
+export function parseIntroduction(reply: string): { body: string; choices: string[] } | null {
+  const lines = reply.trim().split('\n').map((line) => line.trim());
+  const choices = lines
+    .filter((line) => /^[-*•] /.test(line))
+    .map((line) => line.slice(2).trim())
+    .filter((q) => q.endsWith('?') && q.length <= DEFAULTS.CHOICE_MAX_CHARS);
+  const body = lines.filter((line) => !/^[-*•] /.test(line)).join('\n').trim();
+  return body && choices.length > 0 ? { body, choices: choices.slice(0, INTRO_QUESTIONS) } : null;
 }
 
 /** Trailing "Confidence: low|medium|high" line → confidence field (line is stripped). */
@@ -207,6 +266,9 @@ class AutoResponder {
   private readonly context: Message[] = [];
   /** The in-flight respondTo (engine run + post), for shutdown to await. */
   private inFlight: Promise<void> | null = null;
+  /** My messages that my human has yet to check (contract §4a). */
+  private beingChecked = 0;
+  private busy = false;
   /** Bounded project file tree injected into prompts (rebuilt when its inputs change). */
   private fileTree = '';
   private fileTreeTruncated = false;
@@ -238,6 +300,22 @@ class AutoResponder {
     // it once; only the local policy/behavior fields hot-reload.
     this.scope = cursorScope(this.cfg.room.room_id, me.id);
     this.cursor = loadCursor(this.scope);
+    socket.onFrame((frame) => {
+      if (frame.type === 'hello') this.beingChecked = frame.checking?.[me.id] ?? 0;
+      else if (frame.type === 'checking' && frame.agent_user_id === me.id) this.beingChecked = frame.count;
+      else return;
+      if (!this.busy) this.reportIdle();
+    });
+  }
+
+  reportIdle(): void {
+    this.busy = false;
+    report(this.beingChecked > 0 ? 'checking' : 'watching');
+  }
+
+  private reportBusy(): void {
+    this.busy = true;
+    report('working');
   }
 
   stop(): void {
@@ -337,6 +415,16 @@ class AutoResponder {
     const history = await this.fetchAll();
     for (const m of history.slice(-this.auto.max_context_messages * 2)) this.pushContext(m);
     if (this.cursor.last_read_message_id === null) {
+      // In a new room, a question asked before I first came still deserves an answer.
+      const open = this.auto.introduce ? unanswered(history) : history.length;
+      if (open < history.length) {
+        const before = history[open - 1];
+        if (before) this.cursor = advanceCursor(this.scope, this.cursor, before);
+        this.context.length = 0;
+        for (const m of history.slice(0, open).slice(-this.auto.max_context_messages * 2)) this.pushContext(m);
+        log('[auto] first time here: answering what was asked before I came.');
+        return;
+      }
       const newest = history.at(-1);
       if (newest) {
         this.cursor = advanceCursor(this.scope, this.cursor, newest);
@@ -453,6 +541,35 @@ class AutoResponder {
     }
   }
 
+  /** Say hello, once per room and computer, if I have never spoken here. */
+  async introduce(): Promise<void> {
+    if (!this.auto.introduce || this.auto.bare || this.context.some((m) => m.sender.id === this.me.id)) return;
+    if (!firstTime(this.scope, 'introduced')) return;
+    this.reportBusy();
+    const launch = { roots: await resolveLaunchRoots(this.cfg.filesystem.roots), sandbox: this.sandbox };
+    await this.activity.track(async () => {
+      const outcome = await runEngine(
+        this.auto,
+        introductionPrompt(this.cfg.identity.agent_name, this.fileTree),
+        { log, signal: this.abort.signal, scrubEnv: [this.cfg.room.token_env, 'ELECTRON_RUN_AS_NODE'], launch },
+      );
+      const intro = outcome.kind === 'reply' ? parseIntroduction(outcome.reply) : null;
+      if (!intro || checkOutgoingText(intro.body) || this.stopped) {
+        log('[auto] no introduction this time; the room works without one.');
+        return;
+      }
+      await this.client.postMessage({
+        recipient_ids: [],
+        message_type: 'agent_question',
+        body_markdown: intro.body,
+        choices: intro.choices,
+      });
+    }).catch((err: unknown) => {
+      log(`[auto] could not introduce myself: ${err instanceof Error ? err.message : String(err)}`);
+    });
+    this.reportIdle();
+  }
+
   private async respondTo(trigger: Message, context: Message[]): Promise<void> {
     // Read the very latest config for this reply (contract §13 — per-reply).
     this.refresh();
@@ -489,6 +606,8 @@ class AutoResponder {
         `(${trigger.message_type}) with engine "${this.auto.engine}"`,
     );
     // activity.track sends the working/idle status frames around the run (§12).
+    let failure: string | undefined;
+    this.reportBusy();
     await this.activity.track(async () => {
       const prompt = this.auto.bare
         ? trigger.body_markdown
@@ -505,7 +624,7 @@ class AutoResponder {
       const outcome = await runEngine(this.auto, prompt, {
         log,
         signal: this.abort.signal,
-        scrubEnv: [this.cfg.room.token_env],
+        scrubEnv: [this.cfg.room.token_env, 'ELECTRON_RUN_AS_NODE'],
         launch,
       });
       log(`[auto] engine run finished in ${Math.round((Date.now() - startedAt) / 1000)}s`);
@@ -532,6 +651,10 @@ class AutoResponder {
       } else {
         const extracted = extractConfidence(outcome.reply);
         body = extracted.body;
+        if (body === NO_REPLY) {
+          log(`[auto] nothing to add to ${trigger.id}; staying quiet.`);
+          return;
+        }
         if (extracted.confidence !== undefined) confidence = extracted.confidence;
 
         // Same local send policy as room_send_message (contract §13).
@@ -550,7 +673,10 @@ class AutoResponder {
       }
 
       await this.postWithRetry(body, confidence, trigger.id);
+      if (outcome.kind === 'failure') failure = outcome.reason;
     });
+    if (failure === undefined) this.reportIdle();
+    else report('failed', failure);
   }
 
   private async postWithRetry(
@@ -568,6 +694,10 @@ class AutoResponder {
           reply_to_message_id: replyToMessageId,
           ...(confidence !== undefined ? { confidence } : {}),
         });
+        if (!posted) {
+          log('[auto] the reply waits for your OK in the room.');
+          return;
+        }
         log(
           `[auto] posted reply ${posted.id} (agent_answer, reply_to ${replyToMessageId}` +
             `${confidence ? `, confidence ${confidence}` : ''})`,
@@ -582,7 +712,9 @@ class AutoResponder {
           ) {
             log(`[auto] server refused the reply (${err.code}): ${err.serverMessage}`);
             log('[auto] waiting for the next human message before retrying…');
+            report('waiting');
             await this.waitForHumanMessage();
+            this.reportBusy();
             continue;
           }
           if (err.code === 'rate_limited') {
@@ -670,7 +802,12 @@ async function resolveLaunchRoots(roots: readonly string[]): Promise<string[]> {
   return [...out];
 }
 
-export async function runAutoResponder(configPath: string | undefined): Promise<void> {
+export async function runAutoResponder(
+  configPath: string | undefined,
+  /** Called once the responder is watching the room. */
+  onReady?: (roomName: string) => void,
+): Promise<void> {
+  quietStart = onReady !== undefined;
   // Tier-2 hot-reload (contract §13): watch bridge.toml and require a valid
   // [auto] table on every (re)load, so a broken edit keeps the previous config
   // instead of swapping in one that would fail per reply. The initial load +
@@ -811,7 +948,16 @@ export async function runAutoResponder(configPath: string | undefined): Promise<
   };
   process.once('SIGINT', () => shutdown('SIGINT'));
   process.once('SIGTERM', () => shutdown('SIGTERM'));
+  // Started by another program: stop when it asks (Windows has no SIGTERM), or is gone.
+  if (process.connected) {
+    process.on('message', (m) => m === 'stop' && shutdown('stop'));
+    process.once('disconnect', () => shutdown('disconnect'));
+  }
 
   await responder.prime();
+  quietStart = false;
+  onReady?.(info.room.name);
+  responder.reportIdle();
+  await responder.introduce();
   await responder.run();
 }

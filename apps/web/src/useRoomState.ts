@@ -9,23 +9,28 @@ import type {
   AddParticipantRequest,
   Approval,
   Artifact,
+  Draft,
   Message,
   MyAgentResponse,
   Participant,
   Role,
   Room,
   RoomSettingsPatchRequest,
+  RespondDraftRequest,
   WsServerFrame,
 } from '@clausroom/protocol';
 import * as api from './api.js';
 import { RoomSocket, type ConnectionState } from './ws.js';
 
 /**
- * Body of the human message posted by the Continue button and the /continue
+ * Body of the human message posted by the Keep going button and the /continue
  * composer command (docs/API-CONTRACT.md §4 "Turn-continue"): any human
  * message breaks the consecutive-agent run, this is just the canonical one.
  */
-export const CONTINUE_MESSAGE_BODY = 'Continue — granted more agent turns.';
+export const CONTINUE_MESSAGE_BODY = 'Keep going.';
+
+/** Messages per page of history. */
+const PAGE = 200;
 
 export interface RoomState {
   loading: boolean;
@@ -39,8 +44,14 @@ export interface RoomState {
   onlineUserIds: string[];
   /** Users (agents, in practice) currently reporting 'working' activity. */
   workingUserIds: string[];
+  /** The newest messages; `hasOlder` says whether the room goes further back. */
   messages: Message[];
+  hasOlder: boolean;
   approvals: Approval[];
+  /** My agent's messages that wait for me. */
+  drafts: Draft[];
+  /** Agent user id to how many of its messages its owner has yet to check. */
+  checking: Record<string, number>;
   artifacts: Record<string, Artifact>;
   conn: ConnectionState;
 }
@@ -56,7 +67,10 @@ const initialState: RoomState = {
   onlineUserIds: [],
   workingUserIds: [],
   messages: [],
+  hasOlder: false,
   approvals: [],
+  drafts: [],
+  checking: {},
   artifacts: {},
   conn: 'connecting',
 };
@@ -78,14 +92,20 @@ type Action =
   | { type: 'load_error'; error: string }
   | { type: 'room'; room: Room }
   | { type: 'participant'; participant: Participant }
+  | { type: 'participant_removed'; userId: string }
   | { type: 'participants'; participants: Participant[] }
   | { type: 'presence'; onlineUserIds: string[] }
   | { type: 'activity'; userId: string; state: ActivityState }
   | { type: 'activity_reset' }
   | { type: 'messages_add'; messages: Message[] }
+  | { type: 'has_older'; hasOlder: boolean }
   | { type: 'approvals_set'; approvals: Approval[] }
   | { type: 'approvals_merge'; approvals: Approval[] }
   | { type: 'approval_upsert'; approval: Approval }
+  | { type: 'drafts_set'; drafts: Draft[] }
+  | { type: 'draft_add'; draft: Draft }
+  | { type: 'draft_gone'; draftId: string }
+  | { type: 'checking'; checking: Record<string, number> }
   | { type: 'artifacts_add'; artifacts: Artifact[] }
   | { type: 'conn'; conn: ConnectionState };
 
@@ -117,6 +137,11 @@ function reducer(state: RoomState, action: Action): RoomState {
           : [...state.participants, action.participant],
       };
     }
+    case 'participant_removed':
+      return {
+        ...state,
+        participants: state.participants.filter((p) => p.user_id !== action.userId),
+      };
     case 'participants':
       return { ...state, participants: action.participants };
     case 'presence':
@@ -144,6 +169,8 @@ function reducer(state: RoomState, action: Action): RoomState {
       if (!changed) return state;
       return { ...state, messages: [...byId.values()].sort(cmpByCreated) };
     }
+    case 'has_older':
+      return { ...state, hasOlder: action.hasOlder };
     case 'approvals_set':
       return { ...state, approvals: [...action.approvals].sort(cmpByCreated) };
     case 'approvals_merge': {
@@ -169,6 +196,17 @@ function reducer(state: RoomState, action: Action): RoomState {
       for (const a of action.artifacts) next[a.id] = a;
       return { ...state, artifacts: next };
     }
+    case 'drafts_set':
+      return { ...state, drafts: action.drafts };
+    case 'draft_add':
+      return {
+        ...state,
+        drafts: [...state.drafts.filter((d) => d.id !== action.draft.id), action.draft],
+      };
+    case 'draft_gone':
+      return { ...state, drafts: state.drafts.filter((d) => d.id !== action.draftId) };
+    case 'checking':
+      return { ...state, checking: { ...state.checking, ...action.checking } };
     case 'conn':
       return { ...state, conn: action.conn };
   }
@@ -186,10 +224,17 @@ export interface RoomActions {
   setAllAgentsPaused: (paused: boolean) => Promise<void>;
   setParticipantPaused: (userId: string, paused: boolean) => Promise<void>;
   respondApproval: (approvalId: string, decision: 'approved' | 'denied') => Promise<void>;
+  respondDraft: (draftId: string, body: RespondDraftRequest) => Promise<void>;
+  setCheckFirst: (on: boolean) => Promise<void>;
   addParticipant: (body: AddParticipantRequest) => Promise<api.AddParticipantResult>;
   rotateToken: (userId: string) => Promise<api.RotateTokenResult>;
+  removeParticipant: (userId: string) => Promise<void>;
+  createRoomInvite: () => Promise<{ room_invite: string; expires_at: string }>;
+  revokeRoomInvites: () => Promise<void>;
+  deleteRoom: () => Promise<void>;
   /** Self-service: create/reconnect the caller's own agent, minting its bridge token. */
   provisionMyAgent: (agentName?: string) => Promise<MyAgentResponse>;
+  loadOlder: () => Promise<void>;
   exportTranscript: () => Promise<void>;
   downloadArtifact: (artifact: Artifact) => Promise<void>;
 }
@@ -198,10 +243,12 @@ export function useRoomState(
   token: string,
   roomId: string,
   onUnauthorized: (err?: unknown) => void,
-): { state: RoomState; actions: RoomActions } {
+): { state: RoomState; actions: RoomActions; markSeen: () => void } {
   const [state, dispatch] = useReducer(reducer, initialState);
   const lastMessageRef = useRef<Message | null>(null);
   const requestedArtifactsRef = useRef<Set<string>>(new Set());
+  const socketRef = useRef<RoomSocket | null>(null);
+  const markSeen = useCallback(() => socketRef.current?.sendSeen(), []);
 
   const guard = useCallback(
     async <T,>(work: Promise<T>): Promise<T> => {
@@ -249,12 +296,26 @@ export function useRoomState(
     [token, roomId],
   );
 
-  /** Page through GET /messages from `after` (null = from the beginning). */
+  /** The newest page, or the page before `before`. */
+  const loadPage = useCallback(
+    async (before: string | null) => {
+      const batch = await guard(
+        api.getMessages(token, roomId, before ? { before } : { latest: 'true' }, PAGE),
+      );
+      noteMessages(batch);
+      fetchMissingArtifacts(batch);
+      dispatch({ type: 'has_older', hasOlder: batch.length === PAGE });
+    },
+    [guard, token, roomId, noteMessages, fetchMissingArtifacts],
+  );
+
+  /** Everything newer than the last message we have. */
   const catchUp = useCallback(
     async (after: string | null) => {
+      if (after === null) return loadPage(null);
       let cursor = after;
       for (;;) {
-        const batch = await api.getMessages(token, roomId, cursor ?? undefined, 500);
+        const batch = await api.getMessages(token, roomId, { after: cursor }, 500);
         if (batch.length > 0) {
           noteMessages(batch);
           fetchMissingArtifacts(batch);
@@ -263,8 +324,11 @@ export function useRoomState(
         if (batch.length < 500) return;
       }
     },
-    [token, roomId, noteMessages, fetchMissingArtifacts],
+    [token, roomId, loadPage, noteMessages, fetchMissingArtifacts],
   );
+
+  const oldestId = state.messages[0]?.id ?? null;
+  const loadOlder = useCallback(() => loadPage(oldestId), [loadPage, oldestId]);
 
   const handleFrame = useCallback(
     (frame: WsServerFrame) => {
@@ -276,11 +340,16 @@ export function useRoomState(
           // The hello frame carries no activity info: a fresh connection
           // assumes everyone is idle and learns from subsequent frames.
           dispatch({ type: 'activity_reset' });
+          dispatch({ type: 'checking', checking: frame.checking ?? {} });
           // Recover anything missed while disconnected.
           void catchUp(lastMessageRef.current?.id ?? null).catch(() => undefined);
           api
             .getApprovals(token, roomId)
             .then((approvals) => dispatch({ type: 'approvals_merge', approvals }))
+            .catch(() => undefined);
+          api
+            .getDrafts(token, roomId)
+            .then((drafts) => dispatch({ type: 'drafts_set', drafts }))
             .catch(() => undefined);
           break;
         case 'message_created':
@@ -291,8 +360,20 @@ export function useRoomState(
         case 'approval_resolved':
           dispatch({ type: 'approval_upsert', approval: frame.approval });
           break;
+        case 'draft_created':
+          dispatch({ type: 'draft_add', draft: frame.draft });
+          break;
+        case 'draft_resolved':
+          dispatch({ type: 'draft_gone', draftId: frame.draft_id });
+          break;
+        case 'checking':
+          dispatch({ type: 'checking', checking: { [frame.agent_user_id]: frame.count } });
+          break;
         case 'participant_updated':
           dispatch({ type: 'participant', participant: frame.participant });
+          break;
+        case 'participant_removed':
+          dispatch({ type: 'participant_removed', userId: frame.user_id });
           break;
         case 'room_updated':
           dispatch({ type: 'room', room: frame.room });
@@ -338,6 +419,8 @@ export function useRoomState(
         if (!cancelled) dispatch({ type: 'conn', conn });
       },
     });
+
+    socketRef.current = socket;
 
     void (async () => {
       try {
@@ -438,6 +521,22 @@ export function useRoomState(
     [guard, token, roomId],
   );
 
+  const respondDraft = useCallback(
+    async (draftId: string, body: RespondDraftRequest) => {
+      await guard(api.respondDraft(token, roomId, draftId, body));
+      dispatch({ type: 'draft_gone', draftId });
+    },
+    [guard, token, roomId],
+  );
+
+  const setCheckFirst = useCallback(
+    async (on: boolean) => {
+      const participant = await guard(api.setCheckFirst(token, roomId, on));
+      dispatch({ type: 'participant', participant });
+    },
+    [guard, token, roomId],
+  );
+
   const addParticipant = useCallback(
     async (body: AddParticipantRequest) => {
       const result = await guard(api.addParticipant(token, roomId, body));
@@ -449,6 +548,28 @@ export function useRoomState(
 
   const rotateToken = useCallback(
     (userId: string) => guard(api.rotateParticipantToken(token, roomId, userId)),
+    [guard, token, roomId],
+  );
+
+  // The roster updates from the participant_removed frames, which also cover
+  // any agents removed along with their owner.
+  const removeParticipant = useCallback(
+    (userId: string) => guard(api.removeParticipant(token, roomId, userId)),
+    [guard, token, roomId],
+  );
+
+  const createRoomInvite = useCallback(
+    () => guard(api.createRoomInvite(token, roomId)),
+    [guard, token, roomId],
+  );
+
+  const revokeRoomInvites = useCallback(
+    () => guard(api.revokeRoomInvites(token, roomId)),
+    [guard, token, roomId],
+  );
+
+  const deleteRoom = useCallback(
+    () => guard(api.deleteRoom(token, roomId)),
     [guard, token, roomId],
   );
 
@@ -475,6 +596,7 @@ export function useRoomState(
 
   return {
     state,
+    markSeen,
     actions: {
       sendMessage,
       updateSummary,
@@ -482,9 +604,16 @@ export function useRoomState(
       setAllAgentsPaused,
       setParticipantPaused,
       respondApproval,
+      respondDraft,
+      setCheckFirst,
       addParticipant,
       rotateToken,
+      removeParticipant,
+      createRoomInvite,
+      revokeRoomInvites,
+      deleteRoom,
       provisionMyAgent,
+      loadOlder,
       exportTranscript,
       downloadArtifact,
     },

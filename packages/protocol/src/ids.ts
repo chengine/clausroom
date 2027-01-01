@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 /**
  * Entity id prefixes. Ids look like `user_a1b2c3...` — prefix + '_' + 24 hex chars.
  */
-export const ID_PREFIXES = ['user', 'room', 'msg', 'art', 'apr', 'tok'] as const;
+export const ID_PREFIXES = ['user', 'room', 'msg', 'art', 'apr', 'tok', 'drf'] as const;
 export type IdPrefix = (typeof ID_PREFIXES)[number];
 
 /**
@@ -28,6 +28,11 @@ export function newSessionToken(): string {
 /** Agent bridge token (room-scoped, used by apps/bridge): `arbt_` + 32 hex chars. */
 export function newBridgeToken(): string {
   return `arbt_${randomBytes(16).toString('hex')}`;
+}
+
+/** Shareable room link token (joins the signed-in account to one room): `arrl_` + 32 hex chars. */
+export function newRoomInviteToken(): string {
+  return `arrl_${randomBytes(16).toString('hex')}`;
 }
 
 /**

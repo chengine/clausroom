@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+data
+**/data
+.env
+.env.*
+docs
+desktop

@@ -14,13 +14,12 @@
  *
  * SECURITY INVARIANT: this endpoint returns connection info plus the caller's OWN
  * bridge token only — never the recipient's local security config. The join blob
- * carries { v, server_url, room_id, token, agent_name? }; `clausroom-bridge join`
+ * carries { v, server_url, room_id, room_name?, token, agent_name? }; `clausroom-bridge join`
  * writes bridge.toml with SAFE LOCAL DEFAULTS (roots chosen by the joining user).
  */
 import { Router } from 'express';
 import {
   MyAgentRequestSchema,
-  encodeJoinBlob,
   genId,
   newBridgeToken,
   sha256Hex,
@@ -37,7 +36,7 @@ import {
 } from '../db.js';
 import type { ServerConfig } from '../env.js';
 import type { WsHub } from '../ws.js';
-import { h, parse } from './util.js';
+import { h, joinCommand, parse } from './util.js';
 
 /** A fresh bridge (arbt_) token row scoped to one room for one agent user. */
 function bridgeTokenRow(rawToken: string, agentUser: UserRow, roomId: string, now: string): TokenRow {
@@ -97,6 +96,7 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
           store.revokeBridgeTokens(agentUser.id, room.id, now);
           store.insertToken(bridgeTokenRow(rawToken, agentUser, room.id, now));
         });
+        hub.disconnectUser(agentUser.id, room.id, 4001, 'token revoked');
       } else {
         // Create a new agent user owned by the caller, insert it as a participant,
         // and mint its bridge token. Cap the server default name at 100 chars.
@@ -107,6 +107,7 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
           kind: 'agent',
           is_admin: 0,
           owner_user_id: auth.user.id,
+          is_guest: 0,
           created_at: now,
         };
         participantRow = {
@@ -116,6 +117,7 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
           can_send: 1,
           can_upload: 1,
           paused: 0,
+          check_first: room.check_first,
         };
         store.transaction(() => {
           store.insertUser(agentUser);
@@ -126,21 +128,6 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
 
       const participant = toParticipant(participantRow, agentUser);
 
-      // server_url: AGENT_ROOM_PUBLIC_BASE_URL when set, else the request origin.
-      const serverUrl =
-        config.publicBaseUrl ??
-        `${req.protocol}://${req.get('host') ?? `${config.host}:${config.port}`}`;
-      const joinCommand =
-        'npx -y clausroom-bridge join ' +
-        encodeJoinBlob({
-          v: 1,
-          server_url: serverUrl,
-          room_id: room.id,
-          token: rawToken,
-          // Seed [identity].agent_name in bridge.toml; blob caps this at 100 chars.
-          agent_name: agentUser.display_name.slice(0, 100),
-        });
-
       // participant_updated covers both create and rotate — there is no
       // participant_created frame; a fresh participant surfaces via this frame.
       hub.broadcast(room.id, { type: 'participant_updated', participant });
@@ -148,7 +135,7 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
       res.status(200).json({
         participant,
         bridge_token: rawToken,
-        join_command: joinCommand,
+        join_command: joinCommand(config, req, room, agentUser.display_name, rawToken),
       });
     }),
   );

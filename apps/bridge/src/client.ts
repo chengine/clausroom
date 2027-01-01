@@ -97,7 +97,10 @@ const RoomResponseSchema = z.object({
   my_role: RoleSchema,
 });
 const MessagesResponseSchema = z.object({ messages: z.array(MessageSchema) });
-const PostMessageResponseSchema = z.object({ message: MessageSchema });
+const PostMessageResponseSchema = z.union([
+  z.object({ message: MessageSchema }),
+  z.object({ held: z.literal(true), draft_id: z.string() }),
+]);
 const ArtifactResponseSchema = z.object({ artifact: ArtifactSchema });
 const UploadResponseSchema = z.object({ artifact: ArtifactSchema, message: MessageSchema });
 const ApprovalsResponseSchema = z.object({ approvals: z.array(ApprovalSchema) });
@@ -246,14 +249,15 @@ export class RoomClient {
     return out.messages;
   }
 
-  async postMessage(body: PostMessageBody): Promise<Message> {
+  /** Null when the agent's human checks its messages first and this one now waits for them. */
+  async postMessage(body: PostMessageBody): Promise<Message | null> {
     const out = await this.request(
       PostMessageResponseSchema,
       'POST',
       `/api/rooms/${this.roomId}/messages`,
       { json: body },
     );
-    return out.message;
+    return 'message' in out ? out.message : null;
   }
 
   async getArtifact(artifactId: string): Promise<Artifact> {

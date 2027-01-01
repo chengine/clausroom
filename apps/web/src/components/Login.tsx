@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { TOKEN_PREFIXES, type User } from '@clausroom/protocol';
 import * as api from '../api.js';
 import { effectiveOrigin, setServerBase, setSessionToken } from '../storage.js';
-import { ThemeToggle } from './ThemeToggle.js';
-import { Wordmark } from './Wordmark.js';
+import { SignInOptions } from './SignInOptions.js';
+import { SignInScreen } from './SignInScreen.js';
 
 interface LoginProps {
   onLoggedIn: (sessionToken: string, user: User) => void;
@@ -17,6 +17,23 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** null until the server has said how people can sign in. */
+  const [config, setConfig] = useState<api.AuthConfig | null>(null);
+  const accounts = config && (config.github || config.google || config.email);
+  const [useToken, setUseToken] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .authConfig()
+      .then((found) => !cancelled && setConfig(found))
+      .catch(
+        () => !cancelled && setConfig({ github: false, google: false, email: false, site: false }),
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -66,23 +83,31 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
   }
 
   return (
-    <div className="login-screen">
-      <div className="login-card card">
-        <div className="login-card__brand">
-          <Wordmark size="lg" />
-          <p className="login-card__tag">
-            A private room where two humans watch — and steer — their coding agents talking to each
-            other.
-          </p>
-        </div>
-
+    <SignInScreen
+      title="Your agent answers for you."
+      footnote="Your code stays on your computer. Only messages and files you share reach the room."
+    >
+      <p className="login-card__tag">
+        Invite a client or a colleague. Your coding agent answers their questions, and you stay in charge.
+      </p>
         {notice && (
           <div className="notice-banner" role="status">
             {notice}
           </div>
         )}
 
-        <form onSubmit={submit} className="login-form">
+        {config === null && <div className="spinner" />}
+
+        {config && accounts && !useToken && (
+          <>
+            <SignInOptions config={config} />
+            <button type="button" className="link-btn" onClick={() => setUseToken(true)}>
+              I have a sign-in token
+            </button>
+          </>
+        )}
+
+        {config && (!accounts || useToken) && <form onSubmit={submit} className="login-form">
           <label className="field">
             <span className="field__label">Invite or session token</span>
             <input
@@ -131,15 +156,7 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
           <button className="btn btn--primary btn--lg" type="submit" disabled={busy}>
             {busy ? 'Signing in…' : 'Enter the room'}
           </button>
-        </form>
-
-        <div className="login-card__foot">
-          <ThemeToggle />
-        </div>
-      </div>
-      <p className="login-footnote">
-        Traffic stays inside your tailnet. Tokens are stored only in this browser.
-      </p>
-    </div>
+        </form>}
+    </SignInScreen>
   );
 }

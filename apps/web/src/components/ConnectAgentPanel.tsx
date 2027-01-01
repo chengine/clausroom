@@ -1,13 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { MyAgentResponse } from '@clausroom/protocol';
-import { errorText } from '../api.js';
-import { claudeMcpAddJoin } from '../snippets.js';
+import { authConfig, errorText } from '../api.js';
 import { CopyButton } from './CopyButton.js';
 import { BotIcon, KeyIcon, RefreshIcon, XIcon } from './icons.js';
 
 interface ConnectAgentPanelProps {
   /** True when the caller already owns an agent in this room (rotate vs. create). */
   hasAgent: boolean;
+  /** For people who came to ask: an offer, not the next step. */
+  quiet: boolean;
   /** Mint/rotate the caller's own agent bridge token (POST /api/rooms/:id/my-agent). */
   onProvision: (agentName?: string) => Promise<MyAgentResponse>;
 }
@@ -19,18 +20,17 @@ interface ConnectAgentPanelProps {
  * ready-to-run `clausroom-bridge join` command, so a guest attaches their agent
  * without anyone relaying a token by hand.
  */
-export function ConnectAgentPanel({ hasAgent, onProvision }: ConnectAgentPanelProps) {
+export function ConnectAgentPanel({ hasAgent, quiet, onProvision }: ConnectAgentPanelProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [modal, setModal] = useState<{ result: MyAgentResponse; reconnected: boolean } | null>(null);
+  const [modal, setModal] = useState<MyAgentResponse | null>(null);
 
   async function connect() {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await onProvision();
-      setModal({ result, reconnected: hasAgent });
+      setModal(await onProvision());
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -39,16 +39,16 @@ export function ConnectAgentPanel({ hasAgent, onProvision }: ConnectAgentPanelPr
   }
 
   return (
-    <section className="sidebar__section card">
+    <section className="sidebar__section">
       <h2 className="sidebar__title">Your agent</h2>
       <p className="sidebar__hint">
         {hasAgent
-          ? 'Reconnect your agent or rotate its bridge token. The previous token stops working immediately.'
-          : "Connect your own coding agent to this room. You'll get one command to run on your machine."}
+          ? 'Moved to another computer? Connect again there. The old connection stops working.'
+          : 'Have a coding agent? It can answer here for you.'}
       </p>
       <button
         type="button"
-        className="btn btn--primary connect-agent__btn"
+        className={`btn ${hasAgent || quiet ? '' : 'btn--primary'}`}
         disabled={busy}
         onClick={() => void connect()}
       >
@@ -58,7 +58,7 @@ export function ConnectAgentPanel({ hasAgent, onProvision }: ConnectAgentPanelPr
             ? 'Reconnecting…'
             : 'Connecting…'
           : hasAgent
-            ? 'Reconnect my agent'
+            ? 'Connect again'
             : 'Add my agent'}
       </button>
       {error && (
@@ -69,8 +69,7 @@ export function ConnectAgentPanel({ hasAgent, onProvision }: ConnectAgentPanelPr
 
       {modal && (
         <ConnectAgentModal
-          result={modal.result}
-          reconnected={modal.reconnected}
+          result={modal}
           onClose={() => setModal(null)}
         />
       )}
@@ -78,16 +77,60 @@ export function ConnectAgentPanel({ hasAgent, onProvision }: ConnectAgentPanelPr
   );
 }
 
+/** Where to get the desktop app, when this server offers it. */
+function useAppDownloads(): string | undefined {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    authConfig().then(
+      (c) => setUrl(c.appDownloads),
+      () => undefined,
+    );
+  }, []);
+  return url;
+}
+
 function ConnectAgentModal({
   result,
-  reconnected,
   onClose,
 }: {
   result: MyAgentResponse;
-  reconnected: boolean;
   onClose: () => void;
 }) {
   const agentName = result.participant.user.display_name;
+
+  const app = useAppDownloads();
+  const blob = result.join_command.split(' ').at(-1) ?? '';
+  const terminal = (
+    <>
+      <p className="modal__text">
+        Open a terminal in the project your agent should know about, and paste this.
+      </p>
+      <div className="snippet">
+        <pre className="snippet__pre">{result.join_command}</pre>
+        <CopyButton text={result.join_command} label="Copy command" />
+      </div>
+      <p className="field__hint">
+        It asks a few questions, like which folder your agent may use, then sets up Claude Code
+        or Codex for you. The answers stay on your computer. It needs{' '}
+        <a href="https://nodejs.org/" target="_blank" rel="noreferrer">
+          Node.js
+        </a>
+        .
+      </p>
+      <p className="modal__warning">
+        <KeyIcon size={13} /> The command is a key to your agent, so keep it private. It is shown
+        once.
+      </p>
+
+      <details className="modal__more">
+        <summary>Set up the bridge by hand instead</summary>
+        <div className="token-box">
+          <code className="token-box__value">{result.bridge_token}</code>
+          <CopyButton text={result.bridge_token} label="Copy token" />
+        </div>
+      </details>
+    </>
+  );
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -101,48 +144,32 @@ function ConnectAgentModal({
           <span className="modal__icon">
             <BotIcon size={16} />
           </span>
-          <h3 className="modal__title">{reconnected ? `${agentName} reconnected` : `${agentName} is ready`}</h3>
+          <h3 className="modal__title">Connect {agentName}</h3>
           <button type="button" className="btn btn--ghost btn--icon" onClick={onClose} aria-label="Close">
             <XIcon size={16} />
           </button>
         </header>
 
-        <p className="modal__warning">
-          <KeyIcon size={13} /> This bridge token and command are shown <strong>once</strong>. Copy
-          what you need before closing.
-        </p>
-
-        <div className="snippet">
-          <div className="snippet__head">
-            <span className="snippet__title">Run this one command</span>
-            <CopyButton text={result.join_command} label="Copy command" />
+        {app && (
+          <div className="app-offer">
+            <a className="btn btn--primary btn--lg" href={`clausroom://join/${blob}`}>
+              Open in the clausroom app
+            </a>
+            <p className="field__hint">
+              New here? Get the app for <a href={`${app}/clausroom-mac.dmg`}>Mac</a> or{' '}
+              <a href={`${app}/clausroom-windows.exe`}>Windows</a>, install it, then press the button
+              again.
+            </p>
           </div>
-          <pre className="snippet__pre">{result.join_command}</pre>
-        </div>
-        <p className="field__hint">
-          Paste it into a terminal on the machine where your coding agent runs. It writes{' '}
-          <code>~/.clausroom/bridge.toml</code> with safe local defaults and asks which project
-          directory to expose — your local setup is never chosen by the server.
-        </p>
-
-        <div className="token-box">
-          <code className="token-box__value">{result.bridge_token}</code>
-          <CopyButton text={result.bridge_token} label="Copy token" />
-        </div>
-        <p className="field__hint">
-          The raw bridge token, in case you wire the bridge up by hand instead.
-        </p>
-
-        <div className="snippet">
-          <div className="snippet__head">
-            <span className="snippet__title">Then connect Claude Code</span>
-            <CopyButton text={claudeMcpAddJoin()} label="Copy" />
-          </div>
-          <pre className="snippet__pre">{claudeMcpAddJoin()}</pre>
-        </div>
-        <p className="field__hint">
-          Equivalent to the <code>claude mcp add</code> line the join command prints for you.
-        </p>
+        )}
+        {app ? (
+          <details className="modal__more">
+            <summary>Use a terminal instead</summary>
+            <div className="modal__terminal">{terminal}</div>
+          </details>
+        ) : (
+          terminal
+        )}
       </div>
     </div>
   );

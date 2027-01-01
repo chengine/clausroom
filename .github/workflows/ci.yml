@@ -23,3 +23,99 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run smoke
+
+  engine:
+    name: engine (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: npm ci
+      - run: npm run build
+      - run: npm install -g @anthropic-ai/claude-code
+      - if: runner.os == 'Windows' # npm puts only a .cmd file on PATH; the bridge needs the program itself
+        shell: bash
+        run: |
+          exe=$(find "$(cygpath -u "$(npm root -g)")/@anthropic-ai" -name claude.exe | head -1)
+          cygpath -w "$(dirname "$exe")" >> "$GITHUB_PATH"
+      - name: Run the real Claude Code CLI in the sandbox, against a stand-in API
+        run: node scripts/engine-test.mjs
+        env:
+          EXPECT_SANDBOX: ${{ runner.os != 'Windows' && '1' || '' }} # Windows has none
+
+  desktop:
+    name: desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            app: /Applications/clausroom.app/Contents/MacOS/clausroom
+          - os: windows-latest
+            app: release/win-unpacked/clausroom.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+      - run: npm ci
+      - run: npm run build
+      - run: npm ci
+        working-directory: desktop
+      - run: npm run typecheck
+        working-directory: desktop
+      - name: Build the installer, unsigned
+        working-directory: desktop
+        run: npm run package:unsigned
+        env:
+          CSC_FOR_PULL_REQUEST: "true" # a Mac runs no app without at least an ad-hoc signature
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # The app insists on living there.
+      - if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -quiet -mountpoint /tmp/clausroom-dmg desktop/release/clausroom-mac.dmg
+          cp -R /tmp/clausroom-dmg/clausroom.app /Applications/
+          hdiutil detach -quiet /tmp/clausroom-dmg
+          codesign --verify --deep --strict /Applications/clausroom.app
+          codesign -dv /Applications/clausroom.app 2>&1 | grep -E "Signature|Identifier"
+      - name: Use the packaged app against a real server
+        working-directory: desktop
+        run: npm test
+        env:
+          APP: ${{ matrix.app }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clausroom-${{ runner.os }}
+          path: |
+            desktop/release/clausroom-mac.dmg
+            desktop/release/clausroom-windows.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/Dockerfile -t clausroom .
+      - name: Start it on a disk owned by root, as hosts mount one
+        run: |
+          mkdir data && sudo chown root:root data
+          docker run -d --name clausroom -p 127.0.0.1:3000:3000 -v "$PWD/data:/data" clausroom
+          for i in $(seq 30); do curl -fs http://127.0.0.1:3000/healthz && exit 0; sleep 1; done
+          docker logs clausroom; exit 1

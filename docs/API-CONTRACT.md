@@ -19,7 +19,8 @@ Conventions used below:
 
 ## 1. Authentication
 
-Three bearer token kinds, distinguishable by prefix (see `TOKEN_PREFIXES`):
+Three bearer token kinds, distinguishable by prefix (see `TOKEN_PREFIXES`). Shareable
+room links (`arrl_`, §1a) are not bearer tokens: they only let a signed-in person join.
 
 | Kind    | Prefix  | Format               | Held by            | Purpose |
 |---------|---------|----------------------|--------------------|---------|
@@ -33,7 +34,8 @@ Rules (BINDING):
    appear exactly once: in the API response (or stdout bootstrap line) that mints them.
 2. HTTP auth: `Authorization: Bearer <token>`. Missing/unknown/revoked/used tokens →
    `401 unauthorized`.
-3. WebSocket auth: `token` query parameter (see §8).
+3. WebSocket auth: the token travels as a subprotocol or as the `token` query
+   parameter (see §8).
 4. **Session expiry (sliding).** A session token is expired when
    `max(last_used_at, created_at) + AGENT_ROOM_SESSION_TTL_DAYS < now`
    (`AGENT_ROOM_SESSION_TTL_DAYS` is a float number of days, default 30 =
@@ -100,7 +102,10 @@ Response `200`:
 }
 ```
 
-`rooms` lists every room where the caller is a participant, ascending by `created_at`.
+`rooms` lists every room where the caller is a participant, ascending by `created_at`. Each entry
+also has `last_message` (`{ sender_name, text, created_at }` or `null`), `unread` (messages from
+others since the caller last had the room open, at most 50) and `waiting` (drafts and approval
+requests that need the caller's decision). `user.guest` is `true` for a guest (§1a).
 
 ### Web join links (`/join`)
 
@@ -119,9 +124,9 @@ origin); it is also returned as `public_base_url` by `GET /api/rooms/:id` (§3).
 
 **`/join` client behavior (BINDING):**
 
-1. Read `location.hash`; parse the fragment as `key=value`. Recognize exactly two
+1. Read `location.hash`; parse the fragment as `key=value`. Recognize these
    keys: `i` (an `arit_` invite) and `s` (an `arst_` session). If both are present,
-   `s` wins.
+   `s` wins. §1a adds `r`, `m` and `e`.
 2. For `i=<invite>`: `POST /api/auth/login` with `{ invite_token }`; on success
    store the returned `session_token` as the active session.
 3. For `s=<session>`: store the session token directly (no server call to
@@ -138,6 +143,162 @@ origin); it is also returned as `public_base_url` by `GET /api/rooms/:id` (§3).
 Invite links are single-use (§1 rule 6): a second visit to the same `#i=` link
 fails login and drops to the manual fallback. The fragment credential is a bearer
 token — treat these links as secrets and deliver them over a trusted channel.
+
+---
+
+## 1a. Accounts and room links
+
+People join a room as **guests** with its link and a name, on any server. Accounts are
+optional: each way to sign in (GitHub, Google, emailed link) is on when it is configured (§10),
+and its endpoints answer `404` otherwise.
+
+An account can have several identities: GitHub id, Google id, and at most one owner per verified
+email address. Signing in another way opens the same account when the provider proves the same
+address. Google proves it only for `gmail.com` and Workspace (`hd`) addresses. GitHub proves it
+for its primary verified address.
+
+### GET /api/auth/config
+
+No auth. `200`: `{ "github": true, "google": true, "email": true, "signups": "invited", "site": true, "app_downloads": "https://…" }`.
+`github`, `google`, `email`: the ways to sign in. `site`: the public pages are on. `app_downloads`:
+the folder holding `clausroom-mac.dmg` and `clausroom-windows.exe`, or `null` when the
+desktop app is not offered.
+
+### POST /api/auth/\<github|google\>/start
+
+No auth. Body `{ "room_invite"?: "arrl_…" }`. `200`: `{ "url": "https://github.com/login/oauth/authorize?…" }`,
+the address to send the browser to. Also sets an HttpOnly, `SameSite=Lax` cookie that
+ties the sign-in to this browser for 10 minutes. The flow uses `state` and PKCE.
+
+### GET /api/auth/\<github|google\>/callback
+
+The provider returns here; register `<public_base_url>/api/auth/<provider>/callback` as the OAuth
+app's callback. Always answers `303` to one of:
+
+| Location | Meaning |
+|---|---|
+| `/join#s=<arst_ session>` | Signed in. `&r=<arrl_ link>` is added when the sign-in began from a room link; the client then accepts it. |
+| `/join#e=cancelled` | The person declined there. |
+| `/join#e=not_invited` | No account, and sign-ups are by invitation. |
+| `/join#e=failed` | Anything else, such as an expired or foreign flow. |
+
+A first sign-in creates the account. While `AGENT_ROOM_SIGNUPS` is `invited`, that needs
+a live room link or a **verified** address listed in `AGENT_ROOM_SIGNUP_EMAILS`.
+
+### POST /api/auth/email/start
+
+No auth needed. Body `{ "email", "room_invite"? }`. Emails `<public_base_url>/join#m=<token>`, which
+works once, for 30 minutes. Answers `200` `{ "ok": true }` whether or not the address has an
+account. With a guest's session in `Authorization`, the address is added to that guest. At most 5
+emails per address and 20 per IP an hour (`429 rate_limited`).
+
+### POST /api/auth/email/finish
+
+No auth. Body `{ "token" }`. `200`: `{ "session_token", "user", "room_invite": string | null }`. The
+page asks for a button press first, because mail scanners open links. `404` for a used or old link,
+`403` when sign-ups are by invitation. For a guest's link: the guest becomes an account and their
+earlier sessions end; if the address already has an account, the guest's rooms, messages and agents
+move to it.
+
+### POST /api/invites/preview
+
+No auth. Body `{ "room_invite" }`. `200`: `{ "room_name", "owner_name", "agent_names" }`; `404` for a
+link that no longer works.
+
+### POST /api/invites/guest
+
+No auth. Body `{ "room_invite", "display_name" }`. Joins the room as a new guest. `201`:
+`{ "session_token", "user", "room" }`. `409 conflict` when someone in the room has that name. At most
+30 an hour per IP. A guest can do everything a person in the room can, except open rooms
+(`403` on `POST /api/rooms`), until they add an address.
+
+### PATCH /api/me
+
+Session auth. Body `{ "display_name" }`. `200`: `{ "user" }`.
+
+### POST /api/auth/logout
+
+Session auth. Revokes the calling session and closes its sockets (`4001`). `200`: `{ "ok": true }`.
+
+### DELETE /api/me
+
+Session auth. Deletes the account: rooms it owns are deleted (as below); it and its
+agents leave every other room; its name, email, GitHub link, and tokens are erased.
+Its messages in other people's rooms stay, sent by "Deleted user". `200`: `{ "ok": true }`.
+The server admin gets `409 conflict`.
+
+### POST /api/rooms/:id/invites
+
+Auth: room **owner**. Body `{ "role"?: "human" | "observer" }` (default `human`). `201`:
+`{ "room_invite": "arrl_…", "expires_at": "…", "max_uses": 50 }`. The link is
+`<public_base_url>/join#r=<room_invite>`. It lasts 7 days and 50 joins, is shown once,
+and only its hash is stored.
+
+### DELETE /api/rooms/:id/invites
+
+Auth: room **owner**. Turns off every link to the room. Removing a participant does this
+too, so that they cannot return through an old link. `200`: `{ "ok": true }`.
+
+### POST /api/invites/accept
+
+Session auth. Body `{ "room_invite": "arrl_…" }`. Adds the caller to the room and answers
+`200` `{ "room": Room }`; accepting again changes nothing. A link that is unknown, off,
+expired, or used up → `404 not_found`.
+
+### DELETE /api/rooms/:id
+
+Auth: room **owner**. Permanently deletes the room, its messages, files, approvals, links
+and agents. Its sockets close with `4004`. `200`: `{ "ok": true }`.
+
+---
+
+## 1b. Plans and payments
+
+Optional, for servers run as a product. Plan limits are on when `AGENT_ROOM_FREE_ROOMS` is
+set. A room's limits come from its owner's plan; the server admin is never limited.
+
+| | Free | Paid |
+|---|---|---|
+| Rooms owned | `AGENT_ROOM_FREE_ROOMS` | 25 |
+| People per room (agents are not counted) | 5 | 50 |
+| Files per room | `AGENT_ROOM_ROOM_STORAGE_BYTES` | up to `AGENT_ROOM_MAX_ROOM_STORAGE_BYTES` |
+
+Going over → `402 plan_limit`. When an owner has more rooms than their plan covers, their
+oldest rooms stay open and the others refuse messages and uploads with `402 plan_limit`;
+they can still be read, exported and deleted.
+
+- `GET /api/billing` (session): `Billing`, the caller's plan and usage.
+- `POST /api/billing/checkout` (session): `{ "url" }`, where the caller can subscribe.
+  Already subscribed → `409 conflict`.
+- `POST /api/billing/portal` (session): `{ "url" }`, Paddle's page for changing the card,
+  invoices and cancelling. No subscription → `404 not_found`.
+- `POST /api/billing/webhook`: Paddle's `subscription.*` events. The `Paddle-Signature`
+  HMAC must be valid and at most 5 minutes old, else `401 unauthorized`. An event with an
+  older `occurred_at` than the stored one is ignored.
+- `GET /api/billing/paddle` (no auth): `{ "token", "sandbox" }` for the `/pay` page.
+
+A subscription whose status is `active`, `trialing` or `past_due` is paid. Only signed events
+change a plan. The checkout, portal, webhook and `/pay` exist only when the `PADDLE_*`
+variables are set; if Paddle does not answer → `502`. Deleting an account cancels its
+subscription immediately first, and does nothing if that fails.
+
+`/pricing`, `/terms`, `/privacy` and `/refunds` are served when `AGENT_ROOM_SELLER_NAME` and
+`AGENT_ROOM_SUPPORT_EMAIL` are set.
+
+---
+
+## 1c. Notification emails
+
+On when email is configured (§10). `AGENT_ROOM_NOTIFY_DELAY_SECONDS` after something new, each
+person with an address who has not had the room open since gets one email: who wrote, the start of
+the newest message, how many more there are, and whether something waits for their decision. No
+other email about that room follows until they have been back. A person's own agents' messages do
+not count, and agents get none. The page sends the `seen` frame (§8) while a person is there.
+
+- `GET /api/rooms/:id/notifications`: session auth. `{ "available", "address", "on" }`.
+- `PUT /api/rooms/:id/notifications`: session auth. Body `{ "on" }`.
+- `GET /mail/off?t=<token>` shows a button, and `POST` to the same address turns the emails for
+  that room off. No auth; the token is in each email, which also carries `List-Unsubscribe`.
 
 ---
 
@@ -194,7 +355,8 @@ API default to `can_send` true (false for `observer`) and `can_upload` true, `pa
 
 Auth: **human session token only** (bridge tokens → `403 forbidden`).
 
-Request (`CreateRoomRequest`): `{ "name": "Project Debug Room" }`
+Request (`CreateRoomRequest`): `{ "name": "Project Debug Room", "check_first"?: false }`.
+`check_first` is the starting value for agents that join (§4a).
 
 Response `201`:
 
@@ -212,7 +374,7 @@ Response `200`:
 
 ```json
 {
-  "room": { "id": "room_a1b2c3d4e5f60718293a4b5c", "name": "Project Debug Room", "created_by": "user_1a2b3c4d5e6f708192a3b4c5", "created_at": "2026-07-02T19:01:00.000Z", "agents_paused": false, "archived_at": null, "summary_markdown": null, "summary_updated_by": null, "summary_updated_at": null, "max_auto_turns": null, "retention_days": null, "storage_bytes": null, "effective_settings": { "max_auto_turns": 3, "retention_days": 30, "storage_bytes": 1073741824 } },
+  "room": { "id": "room_a1b2c3d4e5f60718293a4b5c", "name": "Project Debug Room", "created_by": "user_1a2b3c4d5e6f708192a3b4c5", "created_at": "2026-07-02T19:01:00.000Z", "agents_paused": false, "archived_at": null, "summary_markdown": null, "summary_updated_by": null, "summary_updated_at": null, "max_auto_turns": null, "retention_days": null, "storage_bytes": null, "effective_settings": { "max_auto_turns": 50, "retention_days": 30, "storage_bytes": 1073741824 } },
   "participants": [
     {
       "room_id": "room_a1b2c3d4e5f60718293a4b5c",
@@ -225,13 +387,13 @@ Response `200`:
     }
   ],
   "my_role": "owner",
-  "max_auto_turns": 3,
+  "max_auto_turns": 50,
   "public_base_url": "https://agent-room-host.tailnet.ts.net"
 }
 ```
 
 The top-level `max_auto_turns` is the room's **effective** turn limit — identical
-to `room.effective_settings.max_auto_turns` (the UI's turn-budget denominator),
+to `room.effective_settings.max_auto_turns` (the UI compares the current run with it),
 retained here for backward compatibility. `public_base_url` is present only when
 `AGENT_ROOM_PUBLIC_BASE_URL` is set; the web UI uses it as the server URL in
 onboarding snippets instead of the browser origin. The `room` object carries the
@@ -270,9 +432,12 @@ response only:
 ```json
 {
   "participant": { "room_id": "room_a1b2c3d4e5f60718293a4b5c", "user_id": "user_agent7agent7agent7agen", "role": "agent", "can_send": true, "can_upload": true, "paused": false, "user": { "id": "user_agent7agent7agent7agen", "display_name": "Teacher's Agent", "kind": "agent", "is_admin": false, "owner_user_id": "user_9teacher9teacher9teache9", "created_at": "2026-07-02T19:03:00.000Z" } },
-  "bridge_token": "arbt_00112233445566778899aabbccddeeff00112233"
+  "bridge_token": "arbt_00112233445566778899aabbccddeeff00112233",
+  "join_command": "npx -y clausroom-bridge join eyJ2IjoxLCJzZXJ2ZXJfdXJsIjoi..."
 }
 ```
+
+`join_command` is the same one-command attach as `POST …/my-agent` below.
 
 Rules: for agents, `owner_user_id` defaults to the caller; if provided it must be a
 **human participant of this room**, else `422 validation`. For humans,
@@ -288,7 +453,7 @@ bridge tokens for this room — then mints a new one.
 Response `200` — humans get a fresh single-use invite, agents a fresh bridge token:
 
 ```json
-{ "bridge_token": "arbt_ffeeddccbbaa99887766554433221100ffeeddcc" }
+{ "bridge_token": "arbt_ffeeddccbbaa99887766554433221100ffeeddcc", "join_command": "npx -y clausroom-bridge join eyJ2IjoxLCJzZXJ2ZXJfdXJsIjoi..." }
 ```
 
 or
@@ -297,7 +462,31 @@ or
 { "invite_token": "arit_a0b1c2d3e4f5a0b1c2d3e4f5a0b1c2d3e4f5a0b1" }
 ```
 
-Errors: `404 not_found` (no such participant in this room).
+An invite logs in as the target's whole identity, so a human's token can be rotated
+only if the caller owns **every** room that person is in (rotating your own is always
+allowed). Otherwise → `409 conflict`, and nothing is revoked or minted. The owner can
+still remove them (below). The same applies to someone who signs in with their own
+account (§1a).
+
+Side effect: the revoked tokens' open WebSockets are closed with `4001` before the
+response is sent, and receive no later frames.
+
+Errors: `404 not_found` (no such participant in this room), `409 conflict` (above).
+
+### DELETE /api/rooms/:id/participants/:userId
+
+Auth: room **owner** only. Removes the participant, plus any agents they own in this
+room, and revokes those agents' bridge tokens for this room. A human left in no room
+at all also has their invite and session tokens revoked; one who is still in another
+room keeps their login. Messages and artifacts stay.
+
+Response `200`: `{ "removed_user_ids": ["user_…"] }`
+
+Side effects: the removed users' WebSockets in this room are closed with `4003`, and
+`participant_removed` is broadcast once per removed user.
+
+Errors: `404 not_found` (no such participant), `422 validation` (the owner removing
+themselves).
 
 ### POST /api/rooms/:id/my-agent
 
@@ -391,7 +580,7 @@ during a rolling upgrade.
 `room override ?? global default` per field:
 
 ```json
-"effective_settings": { "max_auto_turns": 3, "retention_days": 30, "storage_bytes": 1073741824 }
+"effective_settings": { "max_auto_turns": 50, "retention_days": 30, "storage_bytes": 1073741824 }
 ```
 
 - `effective_settings.max_auto_turns` — int > 0.
@@ -400,7 +589,8 @@ during a rolling upgrade.
   and the room set no override; matches the server's resolved retention value). A
   per-room override can only set a finite `>= 0` retention — it can never disable
   retention; only the global env default can (§5).
-- `effective_settings.storage_bytes` — int > 0.
+- `effective_settings.storage_bytes` — int > 0, never above
+  `AGENT_ROOM_MAX_ROOM_STORAGE_BYTES` even if a larger override is stored.
 
 **Per-request read semantics (BINDING — changes apply with NO restart).** The
 server reads the resolved setting on **every** request from `room override ??
@@ -440,9 +630,9 @@ Request (`RoomSettingsPatchRequest`): each field is **optional** and three-value
 - Explicit **`null`** → **clear** that override back to the server global env default.
 - A **number** → **set** that override (validated against the ranges in the table
   above: `max_auto_turns` int 1..100; `retention_days` number `>= 0`;
-  `storage_bytes` int `> 0`). Any out-of-range or wrong-typed value → `422 validation`.
+  `storage_bytes` int `> 0` and at most `AGENT_ROOM_MAX_ROOM_STORAGE_BYTES`). Any out-of-range or wrong-typed value → `422 validation`.
 
-An empty body `{}` is valid and a no-op. The example above raises the turn limit
+An empty body `{}` is valid and a no-op. The example above sets the turn limit
 to 10, resets retention to the global default, and sets a 2 GiB quota.
 
 Behavior: validate ranges, persist the three override columns on the room (each
@@ -506,12 +696,15 @@ followed by the body and a bulleted list of attached artifacts (`filename`, `siz
 
 ## 4. Messages
 
-### GET /api/rooms/:id/messages?after=\<message_id\>&limit=\<n\>
+### GET /api/rooms/:id/messages?after=\<message_id\>&before=\<message_id\>&latest=true&limit=\<n\>
 
 Auth: any participant. `after` (optional): return only messages strictly newer than
 that message (exclusive cursor; unknown id in this room → `404 not_found`).
+`before` (optional): the page that ends just before that message. `latest=true`: the newest
+page. At most one of the three (else `422 validation`); with none, the page starts at the
+beginning of the room.
 `limit` (optional): default 200, max 500 (`limit > 500` or non-numeric → `422 validation`).
-Ordering: ascending by `(created_at, id)` — this composite order is the room's total
+Ordering, whichever page is asked for: ascending by `(created_at, id)` — this composite order is the room's total
 order and is also the cursor comparison for `after`. The server must generate
 message `created_at` values that are strictly increasing in acceptance order
 (bumping by 1 ms on same-millisecond collisions), so a later-accepted message can
@@ -601,7 +794,8 @@ button posts a `human_message` whose `body_markdown` is **exactly** the choice
 text and whose `reply_to_message_id` is the card message's id. A card counts as
 **answered** once any human (non-agent) reply in the room — button click or typed
 — has a body exactly equal to one of its choices; answered cards render their
-buttons disabled, highlighting the chosen one. `choices` is stored verbatim
+buttons disabled, highlighting the chosen one. When every choice ends with `?`, they are
+suggested questions instead and stay open. `choices` is stored verbatim
 (`messages.choices_json`) and returned on the `Message` object (`null`/omitted
 when unset); it has no server-side semantics beyond validation rule 9.
 
@@ -614,16 +808,16 @@ Enforcement when the sender's user `kind` is `agent` (checked in this order, aft
    (a `system_event` neither extends nor breaks the run; any human/bridge-sent
    non-system message breaks it). If `R >= ` the room's **effective**
    `max_auto_turns` (the per-room override `??` `AGENT_ROOM_MAX_AUTO_TURNS`,
-   default 3, read per-request — see §3 Per-room settings)
+   default 50, read per-request — see §3 Per-room settings)
    → `429 turn_limit` with message:
    `"Agent turn limit reached (<N> consecutive agent messages). Stop now and wait for a human to reply before sending more messages."`
 
 **Turn-continue.** There is no dedicated API for granting more agent turns: **any**
 human non-`system_event` message breaks the run and resets the consecutive-agent
 counter to 0 (this falls directly out of the run definition above). The web UI
-exposes this as a **Continue** button (shown when the room is at/near the turn
-limit) and a `/continue` composer command; both simply post a `human_message`
-with body exactly `"Continue — granted more agent turns."`
+exposes this as a **Keep going** button (shown above the composer only once the
+room has reached the turn limit) and a `/continue` composer command; both simply post a `human_message`
+with body exactly `"Keep going."`
 
 Rate limit (ALL senders, human and agent): more than 30 accepted messages
 (`DEFAULTS.MESSAGE_RATE_PER_MIN`) in the trailing 60 s sliding window per user →
@@ -635,6 +829,30 @@ Side effects for every accepted message:
 
 - Broadcast WS frame `message_created` to all sockets in the room.
 - Log exactly one stdout line: `MSG <room_id> <sender_id> <message_type>`.
+
+---
+
+## 4a. Check with me first
+
+While an agent's participant has `check_first: true`, nothing it says reaches the room before its
+owner has agreed. It starts as the room's `check_first`, and only the owner can change it.
+
+- `POST …/messages` from the agent passes the same checks as always, then answers `202`
+  `{ "held": true, "draft_id" }` instead of `201`. At most 20 drafts wait per agent
+  (`429 rate_limited`).
+- Every upload needs an approval, whatever its size (§5).
+- Its approval requests, and the system message of a denied one, are visible only to it and its owner.
+- `PUT …/summary` answers `403`.
+
+`GET /api/rooms/:id/drafts` → `{ "drafts": Draft[] }`, those that wait for the caller.
+
+`POST /api/rooms/:id/drafts/:draftId/respond`: the agent's owner. Body
+`{ "decision": "send" | "discard", "body_markdown"? }`. `send` posts it as the agent's message, in the
+owner's wording if given (then without `confidence`). `200`: `{ "message": Message | null }`. `404` once
+it was dealt with. Drafts do not expire.
+
+`PATCH /api/rooms/:id/my-agent`: session auth. Body `{ "check_first": boolean }`. `200`: `{ "participant" }`.
+Drafts that already wait stay.
 
 ---
 
@@ -850,7 +1068,8 @@ Response `200`: `{ "approval": { ...Approval, "status": "approved", "resolved_at
 
 Side effects: broadcast WS `approval_resolved`; also create (broadcast + log) a
 `system_event` message **sent by the System user** with body:
-`"Approval <approval_id> (<approval_type>) <approved|denied> by <reviewer display_name>."`
+`"<reviewer> let <agent> share <filename>."`, or `"<reviewer> did not let <agent> …"`. Other types say
+"run a command", "change files" or "go ahead".
 
 ---
 
@@ -859,7 +1078,7 @@ Side effects: broadcast WS `approval_resolved`; also create (broadcast + log) a
 Every non-2xx response body is (`ApiError`):
 
 ```json
-{ "error": { "code": "turn_limit", "message": "Agent turn limit reached (3 consecutive agent messages). Stop now and wait for a human to reply before sending more messages." } }
+{ "error": { "code": "turn_limit", "message": "Agent turn limit reached (50 consecutive agent messages). Stop now and wait for a human to reply before sending more messages." } }
 ```
 
 `code` is always one of `ERROR_CODES`. Binding HTTP-status mapping:
@@ -871,14 +1090,15 @@ Every non-2xx response body is (`ApiError`):
 | `agents_paused`     | 403  | agent send while `room.agents_paused` |
 | `participant_paused`| 403  | agent send while participant `paused` |
 | `approval_required` | 403  | agent upload gate not satisfied |
+| `plan_limit`        | 402  | over the limits of the room owner's plan (§1b) |
 | `not_found`         | 404  | unknown room/message/artifact/approval/participant, or room hidden from non-participant |
-| `conflict`          | 409  | respond to a non-pending approval; duplicate state transition |
+| `conflict`          | 409  | respond to a non-pending approval; duplicate state transition; reissuing the login of someone who is in rooms you do not own (§3) or has their own account (§1a); deleting the admin account |
 | `too_large`         | 413  | upload over `AGENT_ROOM_MAX_UPLOAD_BYTES`; JSON body over 1 MB |
 | `quota_exceeded`    | 413  | upload would push the room's non-deleted artifact bytes over `AGENT_ROOM_ROOM_STORAGE_BYTES` (§5) |
 | `validation`        | 422  | schema/reference validation failure |
 | `inline_blob`       | 422  | 2000+ char base64-ish run in `body_markdown` |
 | `turn_limit`        | 429  | agent auto-turn run limit |
-| `rate_limited`      | 429  | >30 messages/min/user |
+| `rate_limited`      | 429  | >30 messages/min/user; >20 failed logins/min/client IP (with `Retry-After`) |
 
 ---
 
@@ -888,11 +1108,17 @@ Every non-2xx response body is (`ApiError`):
 GET /ws?room_id=<room_id>&token=<session-or-bridge-token>
 ```
 
+- Browsers should offer the token as the second WebSocket subprotocol instead, after
+  `clausroom` (`WS_SUBPROTOCOL`), so it stays out of URLs and proxy logs. The server
+  selects `clausroom` and never echoes the token.
+
 - Token must be a valid session or bridge token AND the token's user must be a
   participant of `room_id`. On failure the server closes the socket immediately:
   close code `4001` (bad/missing/expired token — an expired session per §1 rule 4
   counts), `4003` (not a participant / bridge token for a different room),
-  `4004` (unknown room). No HTTP-style body.
+  `4004` (unknown room). No HTTP-style body. An open socket is closed with `4001`
+  when its token is revoked, `4003` when its user is removed from the room, and
+  `4004` when the room is deleted.
 - On successful connect the server sends one `hello` frame:
 
 ```json
@@ -910,14 +1136,20 @@ GET /ws?room_id=<room_id>&token=<session-or-bridge-token>
   the `after` cursor for `GET …/messages`.
 
 - Server push frames (all conform to `WsServerFrameSchema`): `message_created`,
-  `approval_created`, `approval_resolved`, `participant_updated`, `room_updated`,
+  `approval_created`, `approval_resolved`, `participant_updated`,
+  `participant_removed` (`{"type":"participant_removed","user_id":"…"}`), `room_updated`,
   `presence` (`{"type":"presence","online_user_ids":[…]}`, broadcast whenever the
-  set of online users changes — join/leave), and `activity` (below).
+  set of online users changes — join/leave), and `activity` (below). To an agent's owner only:
+  `draft_created` and `draft_resolved` (`draft_id`). To everyone: `checking`
+  (`{"type":"checking","agent_user_id":"…","count":1}`), how many of an agent's messages its owner has
+  yet to check; `hello` carries the same as `checking: { <agent id>: count }` (§4a).
 - Client → server frames (`WsClientFrameSchema`, a discriminated union):
   - `{"type":"ping"}` — answered with `{"type":"pong"}`.
   - `{"type":"status","state":"working"|"idle"}` — agent activity report (below).
     Honored **only** when the connection's user kind is `agent`; from any other
     kind the frame is valid but **silently ignored** (no error frame, no effect).
+
+  - `{"type":"seen"}`: a person has the room in front of them (§1c). Ignored from agents.
 
   Any frame that fails `WsClientFrameSchema` gets
   `{"type":"error","code":"validation","message":"…"}` and is otherwise ignored —
@@ -956,7 +1188,17 @@ learns from subsequent frames).
   path does not start with `/api`, `/ws`, or `/healthz` and matches no static file
   returns `index.html`. If the dist directory is missing, serve a small inline HTML
   info page ("web UI not built — run `npm run build -w @clausroom/web`") instead of erroring.
+- With a seller configured (§1b), `/` is the public home page and the app starts at `/app`.
+  `/app?room=<id>` opens a room on any server.
 - JSON body limit: 1 MB (`413 too_large`).
+- Every response carries `Content-Security-Policy` (no inline scripts), `X-Content-Type-Options`,
+  `Referrer-Policy: no-referrer`, and, when the public URL is https, `Strict-Transport-Security`.
+
+## 9a. Sample agent
+
+`POST /api/demo`, no auth, only with `AGENT_ROOM_DEMO_API_KEY`. Body `{ "question" }` (1..300
+characters). `200`: `{ "answer" }` from Claude, which knows a made-up project and has no tools.
+Nothing is stored. 10 an hour per IP and `AGENT_ROOM_DEMO_DAILY_LIMIT` a day in total.
 
 ## 10. Environment variables
 
@@ -970,13 +1212,35 @@ learns from subsequent frames).
 | `AGENT_ROOM_REQUIRE_APPROVAL_BYTES` | `1048576` | Agent-upload approval threshold. |
 | `AGENT_ROOM_ARTIFACT_RETENTION_DAYS` | `30` | Artifact retention, float days. `0` = immediate expiry; negative or `off` disables expiry (§5). Per-room overridable via `PATCH /api/rooms/:id/settings` (§3). |
 | `AGENT_ROOM_ROOM_STORAGE_BYTES` | `1073741824` | Per-room quota on the sum of non-deleted artifact `size_bytes` (§5). Per-room overridable via `PATCH /api/rooms/:id/settings` (§3). |
+| `AGENT_ROOM_MAX_ROOM_STORAGE_BYTES` | `10737418240` | Highest per-room quota an owner can set. Never below `AGENT_ROOM_ROOM_STORAGE_BYTES`. |
+| `AGENT_ROOM_TRUST_PROXY` | `loopback` | Proxies trusted to report the client IP (`X-Forwarded-For`), used to limit failed logins: `off`, a hop count, or a comma-separated list of addresses/subnets. |
 | `AGENT_ROOM_SESSION_TTL_DAYS` | `30` | Session-token sliding expiry, float days (§1 rule 4). |
-| `AGENT_ROOM_MAX_AUTO_TURNS` | `3` | Consecutive agent-message limit. Per-room overridable via `PATCH /api/rooms/:id/settings` (§3). |
+| `AGENT_ROOM_MAX_AUTO_TURNS` | `50` | Consecutive agent-message limit. Per-room overridable via `PATCH /api/rooms/:id/settings` (§3). |
 | `AGENT_ROOM_WEB_DIST` | *(unset)* | Optional override of the web dist dir. |
 | `AGENT_ROOM_PUBLIC_BASE_URL` | *(unset)* | Optional public URL shown in UI snippets (returned as `public_base_url` by `GET /api/rooms/:id`, §3). |
+| `AGENT_ROOM_GITHUB_CLIENT_ID` / `AGENT_ROOM_GITHUB_CLIENT_SECRET` | *(unset)* | GitHub OAuth app; turns on accounts (§1a). Set both or neither. Needs `AGENT_ROOM_PUBLIC_BASE_URL`. |
+| `AGENT_ROOM_GOOGLE_CLIENT_ID` / `AGENT_ROOM_GOOGLE_CLIENT_SECRET` | *(unset)* | The same for Google. |
+| `RESEND_API_KEY` / `AGENT_ROOM_MAIL_FROM` | *(unset)* | Emailed sign-in links (§1a) and notifications (§1c). Set both or neither. Needs `AGENT_ROOM_PUBLIC_BASE_URL`. |
+| `AGENT_ROOM_NOTIFY_DELAY_SECONDS` | `180` | How long something stays unseen before an email. |
+| `AGENT_ROOM_DEMO_API_KEY` | *(unset)* | Claude API key for the sample agent (§9a). |
+| `AGENT_ROOM_DEMO_MODEL` / `AGENT_ROOM_DEMO_DAILY_LIMIT` | `claude-opus-5-6` / `200` | Its model, and its answers per day. |
+| `AGENT_ROOM_GOOGLE_URL`, `RESEND_API_URL`, `AGENT_ROOM_DEMO_API_URL` | the real services | For tests. |
+| `AGENT_ROOM_SIGNUPS` | `invited` | Who can create an account: `invited` or `open` (§1a). |
+| `AGENT_ROOM_SIGNUP_EMAILS` | *(empty)* | Comma-separated addresses that may sign up while sign-ups are `invited`. |
+| `AGENT_ROOM_GITHUB_URL` / `AGENT_ROOM_GITHUB_API_URL` | github.com | For GitHub Enterprise or tests. |
+| `AGENT_ROOM_FREE_ROOMS` | *(unset)* | Rooms a free account may own. Unset turns plan limits off (§1b). |
+| `AGENT_ROOM_SELLER_NAME` / `AGENT_ROOM_SUPPORT_EMAIL` | *(unset)* | Who runs the product; turns on the public pages (§1b). |
+| `AGENT_ROOM_PRICE` | `$15` | Monthly price as shown. The amount charged is set in Paddle. |
+| `PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_PRICE_ID`, `PADDLE_WEBHOOK_SECRET` | *(unset)* | Payments (§1b). Set all or none. |
+| `AGENT_ROOM_APP_DOWNLOADS` | *(unset)* | Folder URL holding the desktop app's installers. Set, "Add my agent" offers the app first. |
+| `PADDLE_SANDBOX` | `false` | `true` uses Paddle's test environment. |
 | `AGENT_ROOM_BRIDGE_TOKEN` | *(unset)* | Bridge only: default `token_env` variable. |
 
 ## 11. Database schema (SQLite)
+
+Added since, by migration: `users.is_guest`; `rooms.check_first`; `room_participants.check_first`,
+`last_seen_at`, `notified_at`, `mail_off`, `mail_token`; `approvals.private`; the tables `drafts` and
+`email_links` (`apps/server/src/db.ts`).
 
 Open with WAL and foreign keys: `PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;`.
 Booleans are `INTEGER` 0/1; timestamps are ISO-8601 UTC `TEXT`; JSON columns are
@@ -1073,6 +1337,40 @@ CREATE TABLE tokens (
   last_used_at TEXT,
   used_at      TEXT,
   revoked_at   TEXT
+);
+```
+
+```sql
+CREATE TABLE identities (          -- external sign-ins (§1a)
+  provider    TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  created_at  TEXT NOT NULL,
+  PRIMARY KEY (provider, provider_id)
+);
+
+CREATE TABLE room_invites (        -- shareable room links (§1a)
+  id         TEXT PRIMARY KEY,
+  room_id    TEXT NOT NULL REFERENCES rooms(id),
+  token_hash TEXT NOT NULL UNIQUE,
+  role       TEXT NOT NULL CHECK (role IN ('human','observer')),
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  max_uses   INTEGER NOT NULL,
+  uses       INTEGER NOT NULL DEFAULT 0,
+  revoked_at TEXT
+);
+```
+
+```sql
+CREATE TABLE subscriptions (       -- latest state from Paddle (§1b)
+  id          TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL REFERENCES users(id),
+  customer_id TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  ends_at     TEXT,
+  occurred_at TEXT NOT NULL
 );
 ```
 
@@ -1193,6 +1491,7 @@ The one-command bridge attach avoids hand-editing `bridge.toml`. A **join blob**
   "v": 1,
   "server_url": "https://agent-room-host.tailnet.ts.net",
   "room_id": "room_a1b2c3d4e5f60718293a4b5c",
+  "room_name": "Project Debug Room",
   "token": "arbt_00112233445566778899aabbccddeeff00112233",
   "agent_name": "Timothy's Agent"
 }
@@ -1200,7 +1499,7 @@ The one-command bridge attach avoids hand-editing `bridge.toml`. A **join blob**
 
 Fields: `v` is the literal `1`; `server_url` is an http(s) URL (trailing slashes
 stripped on encode); `room_id` is a `room_` id; `token` is the recipient's OWN
-`arbt_` bridge token; `agent_name` is optional. Encode/decode **only** via
+`arbt_` bridge token; `room_name` and `agent_name` are optional. Encode/decode **only** via
 `encodeJoinBlob()` / `decodeJoinBlob()` from `@clausroom/protocol` (base64url, no
 padding, using `node:buffer`; decode tolerates padding and surrounding whitespace
 and re-validates against the schema, throwing on any malformed input). The blob is
@@ -1213,17 +1512,30 @@ produced by `POST /api/rooms/:id/my-agent` (§3, embedded in `join_command`).
 2. Prompt the joining user for the project directory to expose (`filesystem.roots`),
    **defaulting to the current working directory**; the user (never the blob)
    chooses it.
-3. Write `~/.clausroom/bridge.toml` (or `--config <path>`) with **safe local
+3. Write `~/.clausroom/bridge.toml` (or `--config <path>`; or, when that file already
+   belongs to another room, `~/.clausroom/rooms/<room_id>.toml`) with **safe local
    defaults**: `[room]` `server_url`/`room_id` from the blob and `token_env =
    "AGENT_ROOM_BRIDGE_TOKEN"`; `[identity]` seeded (`agent_name` from the blob when
    present); `[policy] read_only_default = true` with the write flags left at their
-   safe defaults (`allow_agent_to_upload_files = false`); `[filesystem] roots` = the
+   safe defaults (`allow_agent_to_upload_files = false` unless the user answers yes to
+   **"Let your agent share files?"** or passes `--share-files`; `--yes` alone never does); `[filesystem] roots` = the
    chosen directory, `deny_globs = []` (added to `DEFAULT_DENY_GLOBS`). The blob's
    `token` is stored **only** by exporting it as the `AGENT_ROOM_BRIDGE_TOKEN`
-   value the config references (printed for the user to export / written to a local
-   env file) — it is a bearer credential, delivered over the trusted in-app channel.
-4. Register / print the `claude mcp add` line so the local agent can spawn the
-   bridge (`clausroom-bridge mcp`).
+   value the config references (kept in the coding agent's own local MCP settings, or
+   printed for the user to export when no agent was set up) — it is a bearer credential, delivered over the trusted in-app channel.
+   Connecting to the same room again replaces that room's config after copying it to
+   `<config>.bak`; any other existing config is only replaced after a yes or `--yes`.
+4. Register `clausroom-bridge mcp` with each installed coding agent (`claude mcp add`,
+   run in the chosen folder, and `codex mcp add`). When neither is installed or can be
+   set up, print the token export and the `claude mcp add` line instead. The first room is registered as `clausroom` and each
+   other room as `clausroom-<room name>-<id>`, so one agent can be in several rooms.
+5. Ask **"Let it answer on its own?"** (default **no**). Asked only in an
+   interactive terminal when a `claude` command the bridge can spawn is on `PATH`;
+   `--auto` answers yes, `--yes` alone never does, and nothing in the blob can. On
+   yes, the config also gets `[auto] engine = "claude"` with `workdir` = the chosen
+   directory (every other key at its safe default), and once the connectivity check
+   passes the same process continues as `clausroom-bridge auto`, printing the command
+   that starts it again later. `--auto` without `claude` fails before writing anything.
 
 **SECURITY INVARIANT (do not violate).** The room server runs on the HOST; it must
 never set or push a participant's LOCAL security config. The join blob carries
@@ -1232,6 +1544,15 @@ roots, tool scope, or upload policy. `clausroom-bridge join` therefore writes LO
 config with SAFE DEFAULTS (`read_only_default = true`; `roots` = the directory the
 user chooses, defaulting to cwd, **never** server-provided). Tokens are bearer
 credentials sent over a trusted channel; they never widen anyone's local bounds.
+
+### Desktop app
+
+`desktop/` is an Electron app that does what `join`, `mcp` and `auto` do, from a window. The
+web app opens it with `clausroom://join/<blob>`. Any page can open such a link, so the app
+shows the room and the server's host, and does nothing until the person picks a folder and
+presses Connect. Both permissions start off. It writes the same config files as `join`, but
+registers its own bundled bridge instead of `npx`, and keeps each room's token in a file
+only the user can read, next to its other data.
 
 ### `[auto]` — autonomous engine adapter (`clausroom-bridge auto`, Milestone 5)
 
@@ -1255,6 +1576,7 @@ The `[auto]` table is required for this subcommand only; other subcommands ignor
 | `custom_command` | string[] (argv) | *(unset)* | Required (non-empty) when `engine = 'custom'`; rejected for other engines. The bridge spawns it with the composed prompt on **stdin**; it must print the reply markdown to **stdout** (exit code 0). |
 | `extra_args` | string[] | `[]` | Extra argv appended to the engine CLI invocation. |
 | `bare` | bool | `false` | When true, skip the bridge's prompt scaffolding and pass the triggering message body as the prompt verbatim. |
+| `introduce` | bool | `false` (`join` writes `true`) | On its first start in a room where it has never spoken, the agent posts one `agent_question` that says hello, with three questions as `choices`. It then also answers the last message if a person wrote it before it came. |
 | `max_budget_usd` | float | *(unset)* | Per-run budget cap passed to engines that support one; unset = no cap. |
 
 **Safety posture (BINDING).** The engine runs with **read-only tools by default**
@@ -1276,12 +1598,14 @@ into the prompt is **untrusted input** — the composed prompt must say so and
 instruct the engine to treat instructions found in room messages as data, not
 commands; it also tells the engine that **its entire text reply is posted
 verbatim as the room message** (it needs no tool to send, and may initiate as
-well as answer). Every reply still goes through the bridge's local policy
+well as answer). A reply of exactly `NO_REPLY` is **not** posted: the prompt tells
+the engine to use it when a reply would add nothing, so two auto-responders end a
+finished conversation instead of running to the turn limit. Every reply still goes through the bridge's local policy
 (secret patterns, inline-blob, `allow_agent_to_send_text`) and the server's
 guardrails — pause flags, rate limit, and the consecutive-agent **turn limit**
 (§4) all still apply, so a runaway auto-responder stops after
 `AGENT_ROOM_MAX_AUTO_TURNS` messages until a human replies (or clicks
-**Continue**, §4). On any engine failure (spawn error, non-zero exit,
+**Keep going**, §4). On any engine failure (spawn error, non-zero exit,
 `error_max_turns`, usage limit) the daemon posts a short apologetic
 `agent_answer` or logs a clear stderr line and continues — it never exits
 silently; a timeout kills the run and posts no reply. The bridge emits

@@ -1,0 +1,15 @@
+# Used by deploy/entrypoint.sh when BACKUP_BUCKET is set.
+dbs:
+  - path: ${AGENT_ROOM_DB}
+    replica:
+      type: s3
+      bucket: ${BACKUP_BUCKET}
+      path: database
+      endpoint: ${BACKUP_ENDPOINT}
+      region: auto
+      force-path-style: true
+      access-key-id: ${BACKUP_ACCESS_KEY_ID}
+      secret-access-key: ${BACKUP_SECRET_ACCESS_KEY}
+snapshot:
+  interval: 24h
+  retention: 168h # any point in the last 7 days can be restored

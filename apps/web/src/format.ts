@@ -26,20 +26,15 @@ export function humanSize(bytes: number): string {
   return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${unit}`;
 }
 
-export function shortSha(sha: string): string {
-  return sha.slice(0, 10);
-}
-
 const timeFmt = new Intl.DateTimeFormat(undefined, {
-  hour: '2-digit',
+  hour: 'numeric',
   minute: '2-digit',
-  second: '2-digit',
 });
 
 const dateTimeFmt = new Intl.DateTimeFormat(undefined, {
   month: 'short',
   day: 'numeric',
-  hour: '2-digit',
+  hour: 'numeric',
   minute: '2-digit',
 });
 
@@ -77,20 +72,6 @@ export function timeAgo(iso: string): string {
   const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours}h ago`;
   return `${Math.floor(hours / 24)}d ago`;
-}
-
-/** "agent_answer" -> "agent answer" for badges. */
-export function typeLabel(messageType: string): string {
-  return messageType.replaceAll('_', ' ');
-}
-
-/** "Teacher's Agent" -> "teachers-agent" for bridge_name suggestions. */
-export function slugify(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return slug || 'agent';
 }
 
 export function initials(name: string): string {

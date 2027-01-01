@@ -12,9 +12,10 @@
  */
 
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -491,6 +492,7 @@ async function main() {
           AGENT_ROOM_HOST: '127.0.0.1',
           AGENT_ROOM_PORT: '0',
           AGENT_ROOM_DB: path.join(tmpRoot, 'clausroom.sqlite'),
+          AGENT_ROOM_MAX_AUTO_TURNS: '3', // the shipped default (50) would make these steps slow
           AGENT_ROOM_ARTIFACT_DIR: artifactDir,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -596,6 +598,11 @@ async function main() {
         'add Teacher Agent',
       );
       teacherAgentBridgeToken = teacherAgentRes.data.bridge_token;
+      assertEq(
+        decodeJoinBlob(teacherAgentRes.data.join_command.split(' ').pop()).token,
+        teacherAgentBridgeToken,
+        'adding an agent returns its join command',
+      );
       assert(teacherAgentBridgeToken && teacherAgentBridgeToken.startsWith('arbt_'), 'Teacher Agent bridge token missing');
       teacherAgentId = teacherAgentRes.data.participant.user_id;
       assertEq(teacherAgentRes.data.participant.user.owner_user_id, teacherUserId, 'Teacher Agent owner');
@@ -938,7 +945,7 @@ async function main() {
         (f) =>
           f.type === 'message_created' &&
           f.message.message_type === 'system_event' &&
-          f.message.body_markdown.includes(bigApprovalId),
+          / let .+ share .+\.$/.test(f.message.body_markdown),
         5000,
         'approval system_event message',
       );
@@ -1029,6 +1036,26 @@ async function main() {
       assert(md.includes('Why does `depth_regularizer.py` blow up on batch 3?'), 'export must include the human question');
       assert(md.includes('fp16 issue'), 'export must include the agent answer');
       assert(md.includes('notes.md'), 'export must list the notes.md artifact');
+    });
+
+    await step('history-pages', async () => {
+      const page = async (query) =>
+        expectStatus(
+          await api('GET', `/api/rooms/${room.id}/messages?${query}`, { token: student.token }),
+          200,
+          query,
+        ).data.messages.map((m) => m.id);
+      const all = await page('limit=500');
+      assert(all.length >= 6, 'room has enough messages to page through');
+      assertEq((await page('latest=true&limit=2')).join(), all.slice(-2).join(), 'latest page');
+      assertEq((await page(`before=${all.at(-2)}&limit=3`)).join(), all.slice(-5, -2).join(), 'page before');
+      assertEq((await page(`before=${all[0]}`)).length, 0, 'nothing before the first');
+      expectError(
+        await api('GET', `/api/rooms/${room.id}/messages?before=${all[1]}&after=${all[0]}`, { token: student.token }),
+        422,
+        'validation',
+        'two cursors',
+      );
     });
 
     await step('healthz', async () => {
@@ -1419,6 +1446,10 @@ async function main() {
           "let input = '';",
           "process.stdin.setEncoding('utf8');",
           'for await (const chunk of process.stdin) input += chunk;',
+          "if (input.slice(input.lastIndexOf('THE MESSAGE TO ANSWER')).includes('Thanks, all done.')) {",
+          "  process.stdout.write('NO_REPLY\\n');",
+          '  process.exit(0);',
+          '}',
           '// Simulate a real engine taking a moment: this keeps the turn-limit',
           '// spam below deterministic (all spam posts land before the first',
           '// spam answer) even on slow CI runners.',
@@ -1519,6 +1550,25 @@ async function main() {
           'confidence trailer stripped from the body',
         );
 
+        // A reply of NO_REPLY is never posted (contract §13).
+        const closing = expectStatus(
+          await api('POST', `/api/rooms/${room.id}/messages`, {
+            token: student.token,
+            json: { message_type: 'human_message', body_markdown: 'Thanks, all done.' },
+          }),
+          201,
+          'closing message',
+        ).data.message;
+        await daemonLog.waitForLine(
+          new RegExp(`nothing to add to ${closing.id}`),
+          60_000,
+          'daemon staying quiet',
+        );
+        const afterClosing = await api('GET', `/api/rooms/${room.id}/messages?after=${closing.id}`, {
+          token: student.token,
+        });
+        assertEq(afterClosing.data.messages.length, 0, 'NO_REPLY is not posted');
+
         // Spam 4 quick questions: answers 2-4 post, the 5th hits the server
         // turn limit (3 consecutive agent messages) and the daemon must wait
         // for a human instead of crashing.
@@ -1549,7 +1599,7 @@ async function main() {
             token: student.token,
             json: {
               message_type: 'human_message',
-              body_markdown: 'Continue — granted more agent turns.',
+              body_markdown: 'Keep going.',
             },
           }),
           201,
@@ -1776,6 +1826,94 @@ async function main() {
         'written config references the token via token_env',
       );
       assert(!toml.includes(joinToken), 'the raw bridge token must NEVER be written into bridge.toml');
+
+      // (3) a second room gets its own config and name; the first is left alone.
+      const second = decodeJoinBlob(joinBlob);
+      second.room_id = 'room_ffffffffffffffffffff0002';
+      second.room_name = 'Second Room!';
+      await runNodeCli(
+        [BRIDGE_ENTRY, 'join', encodeJoinBlob(second), '--project', writeProject],
+        { ...inheritedChildEnv(), HOME: joinHome, USERPROFILE: joinHome, PATH: tmpRoot, Path: tmpRoot },
+        30_000,
+      ).then((run) =>
+        assert(
+          run.stdout.includes('claude mcp add --transport stdio clausroom-second-room-0002 '),
+          `second room's own MCP name; got:\n${run.stdout}\n${run.stderr}`,
+        ),
+      );
+      assertEq(fs.readFileSync(configPath, 'utf8'), toml, 'first config untouched');
+      assert(
+        fs
+          .readFileSync(path.join(joinHome, '.clausroom', 'rooms', `${second.room_id}.toml`), 'utf8')
+          .includes(second.room_id),
+        'second config written',
+      );
+      assert(!/^\[auto\]/m.test(toml), '--yes alone must not turn on answering unattended');
+
+      // (4) --auto: refuses without Claude Code; with it, joins and answers on its own.
+      const autoHome = path.join(tmpRoot, 'join-auto-home');
+      const autoBin = path.join(tmpRoot, 'join-auto-bin');
+      await fsp.mkdir(autoHome, { recursive: true });
+      await fsp.mkdir(autoBin, { recursive: true });
+      const autoEnv = {
+        ...inheritedChildEnv(),
+        HOME: autoHome,
+        USERPROFILE: autoHome,
+        PATH: autoBin,
+        Path: autoBin,
+      };
+      const autoArgs = [BRIDGE_ENTRY, 'join', joinBlob, '--project', writeProject, '--yes', '--auto', '--share-files'];
+      const refused = await runNodeCli(autoArgs, autoEnv, 30_000);
+      assertEq(refused.code, 1, '--auto without claude exits 1');
+      assert(/needs Claude Code/.test(refused.stderr), `--auto refusal message; got: ${refused.stderr}`);
+      assert(!fs.existsSync(path.join(autoHome, '.clausroom')), 'a refused --auto writes nothing');
+
+      if (process.platform !== 'win32') {
+        // A stand-in `claude`, shell builtins only: accepts `mcp …`, answers `-p`.
+        await fsp.writeFile(
+          path.join(autoBin, 'claude'),
+          '#!/bin/sh\n[ "$1" = mcp ] && exit 0\nwhile read -r _; do :; done\n' +
+            `echo '{"type":"result","subtype":"success","is_error":false,"result":"Joined and answering."}'\n`,
+          { mode: 0o755 },
+        );
+        const joined = spawn(process.execPath, autoArgs, {
+          env: autoEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        extraProcs.push(joined);
+        joined.stderr.resume();
+        try {
+          await new LineWatcher(joined.stdout, '[join-auto]').waitForLine(
+            /^Your agent is now answering in /,
+            30_000,
+            'join --auto ready',
+          );
+          const asked = expectStatus(
+            await api('POST', `/api/rooms/${room.id}/messages`, {
+              token: student.token,
+              json: { message_type: 'human_message', body_markdown: 'Is anyone there?' },
+            }),
+            201,
+            'question for the joined agent',
+          ).data.message;
+          const reply = await studentProbe.waitFor(
+            (f) =>
+              f.type === 'message_created' &&
+              f.message.reply_to_message_id === asked.id &&
+              f.message.body_markdown === 'Joined and answering.',
+            60_000,
+            'answer from join --auto',
+          );
+          assertEq(reply.message.message_type, 'agent_answer', 'joined agent answers');
+          const autoToml = fs.readFileSync(path.join(autoHome, '.clausroom', 'bridge.toml'), 'utf8');
+          assert(/^engine\s*=\s*"claude"/m.test(autoToml), '[auto] engine written');
+          assert(/allow_agent_to_upload_files\s*=\s*true/.test(autoToml), '--share-files turns uploads on');
+          assert(!/allowed_tools/.test(autoToml), '[auto] keeps the default read-only tools');
+          assert(!autoToml.includes(joinToken), 'token not stored by --auto');
+        } finally {
+          await killChild(joined);
+        }
+      }
     });
 
     await step('join-route-served', async () => {
@@ -2084,6 +2222,725 @@ async function main() {
         assertEq(store.current.filesystem.roots[0], rootB, 'hot-reloaded root is now root-b');
       } finally {
         store.stop();
+      }
+    });
+
+    // -- security: identity isolation, revocation, limits (own server) --------
+    let sec = null; // { base, port, host, room }
+    const secApi = (method, apiPath, token, json) => api(method, apiPath, { base: sec.base, token, json });
+    const secGuest = async (name) => {
+      const added = expectStatus(
+        await secApi('POST', `/api/rooms/${sec.room}/participants`, sec.host, {
+          display_name: name,
+          kind: 'human',
+          role: 'human',
+        }),
+        201,
+        `add ${name}`,
+      ).data;
+      const login = expectStatus(
+        await secApi('POST', '/api/auth/login', undefined, { invite_token: added.invite_token }),
+        200,
+        `${name} login`,
+      ).data;
+      return { id: login.user.id, token: login.session_token };
+    };
+    const secSocket = async (roomId, token) => {
+      const probe = await WsProbe.connect(`ws://127.0.0.1:${sec.port}/ws?room_id=${roomId}&token=${token}`);
+      probes.push(probe);
+      await probe.waitFor((f) => f.type === 'hello', 10_000, 'hello');
+      return probe;
+    };
+    const waitClosed = async (probe, code, label) => {
+      for (let i = 0; i < 100 && probe.closed === null; i += 1) await sleep(50);
+      assertEq(probe.closed, code, label);
+    };
+    const secSay = async (roomId, token) =>
+      expectStatus(
+        await secApi('POST', `/api/rooms/${roomId}/messages`, token, {
+          recipient_ids: [],
+          message_type: 'human_message',
+          body_markdown: 'hello',
+        }),
+        201,
+        'send message',
+      );
+
+    await step('security-revoked-sockets', async () => {
+      const dir = path.join(tmpRoot, 'security-server');
+      const srv = await spawnServerProc(
+        {
+          AGENT_ROOM_DB: path.join(dir, 'db.sqlite'),
+          AGENT_ROOM_ARTIFACT_DIR: path.join(dir, 'artifacts'),
+          AGENT_ROOM_MAX_ROOM_STORAGE_BYTES: '2000000000',
+        },
+        'security-server',
+      );
+      extraProcs.push(srv.proc);
+      sec = { base: `http://127.0.0.1:${srv.port}`, port: srv.port };
+      sec.host = expectStatus(
+        await secApi('POST', '/api/auth/login', undefined, { invite_token: srv.invite }),
+        200,
+        'host login',
+      ).data.session_token;
+      sec.room = expectStatus(await secApi('POST', '/api/rooms', sec.host, { name: 'Shared' }), 201, 'room').data.room.id;
+
+      // Someone who is only in the caller's rooms can still get a fresh invite,
+      // and their old sockets stop receiving straight away.
+      const guest = await secGuest('Solo Guest');
+      const agent = expectStatus(await secApi('POST', `/api/rooms/${sec.room}/my-agent`, guest.token, {}), 200, 'agent').data;
+      const guestSocket = await secSocket(sec.room, guest.token);
+      const agentSocket = await secSocket(sec.room, agent.bridge_token);
+      expectStatus(await secApi('POST', `/api/rooms/${sec.room}/participants/${guest.id}/token`, sec.host), 200, 'rotate guest');
+      expectStatus(
+        await secApi('POST', `/api/rooms/${sec.room}/participants/${agent.participant.user_id}/token`, sec.host),
+        200,
+        'rotate agent',
+      );
+      await secSay(sec.room, sec.host);
+      await waitClosed(guestSocket, 4001, 'guest socket closed on rotate');
+      await waitClosed(agentSocket, 4001, 'agent socket closed on rotate');
+      for (const s of [guestSocket, agentSocket]) {
+        assert(!s.frames.some((f) => f.type === 'message_created'), 'revoked socket received a later message');
+      }
+    });
+
+    await step('security-no-identity-takeover', async () => {
+      const guest = await secGuest('Guest With Own Room');
+      const own = expectStatus(await secApi('POST', '/api/rooms', guest.token, { name: 'Private' }), 201, 'own room').data.room.id;
+      const refused = expectError(
+        await secApi('POST', `/api/rooms/${sec.room}/participants/${guest.id}/token`, sec.host),
+        409,
+        'conflict',
+        'host reissues login of a guest with their own room',
+      );
+      assert(!JSON.stringify(refused.data).includes('arit_'), 'refusal leaked an invite');
+      expectStatus(await secApi('GET', `/api/rooms/${own}`, guest.token), 200, 'guest session survives the refusal');
+
+      // The owner can still cut them (and their agent) off from the shared room.
+      const agent = expectStatus(await secApi('POST', `/api/rooms/${sec.room}/my-agent`, guest.token, {}), 200, 'agent').data;
+      const hostSocket = await secSocket(sec.room, sec.host);
+      const sharedSocket = await secSocket(sec.room, guest.token);
+      const agentSocket = await secSocket(sec.room, agent.bridge_token);
+      const ownSocket = await secSocket(own, guest.token);
+      expectStatus(await secApi('DELETE', `/api/rooms/${sec.room}/participants/${guest.id}`, sec.host), 200, 'remove guest');
+      await secSay(sec.room, sec.host);
+      await waitClosed(sharedSocket, 4003, 'removed guest socket');
+      await waitClosed(agentSocket, 4003, 'removed agent socket');
+      for (const s of [sharedSocket, agentSocket]) {
+        assert(!s.frames.some((f) => f.type === 'message_created'), 'removed socket received a later message');
+      }
+      for (const id of [guest.id, agent.participant.user_id]) {
+        await hostSocket.waitFor((f) => f.type === 'participant_removed' && f.user_id === id, 5000, 'participant_removed');
+      }
+      expectError(await secApi('GET', `/api/rooms/${sec.room}`, guest.token), 404, 'not_found', 'guest after removal');
+      expectError(await secApi('GET', '/api/me', agent.bridge_token), 401, 'unauthorized', 'agent token after removal');
+
+      // Their own room is untouched, and still delivers live messages.
+      await secSay(own, guest.token);
+      await ownSocket.waitFor((f) => f.type === 'message_created', 5000, 'own room still live');
+
+      // A person with no other room loses their login entirely.
+      const solo = await secGuest('Solo Removed');
+      expectError(
+        await secApi('DELETE', `/api/rooms/${sec.room}/participants/${solo.id}`, solo.token),
+        403,
+        'forbidden',
+        'non-owner removes a participant',
+      );
+      expectStatus(await secApi('DELETE', `/api/rooms/${sec.room}/participants/${solo.id}`, sec.host), 200, 'remove solo');
+      expectError(await secApi('GET', '/api/me', solo.token), 401, 'unauthorized', 'solo session after removal');
+    });
+
+    await step('security-quota-ceiling', async () => {
+      const patch = (storage_bytes) =>
+        secApi('PATCH', `/api/rooms/${sec.room}/settings`, sec.host, { storage_bytes });
+      expectStatus(await patch(2_000_000_000), 200, 'quota at the ceiling');
+      expectError(await patch(2_000_000_001), 422, 'validation', 'quota above the ceiling');
+    });
+
+    await step('security-login-limit', async () => {
+      // The proxy on loopback supplies the client IP, so clients are limited separately.
+      const attempt = (ip, invite_token) =>
+        api('POST', '/api/auth/login', {
+          base: sec.base,
+          headers: { 'x-forwarded-for': ip },
+          json: { invite_token },
+        });
+      const wrong = `arit_${'0'.repeat(32)}`;
+      for (let i = 0; i < 20; i += 1) expectError(await attempt('203.0.113.1', wrong), 401, 'unauthorized', `wrong login ${i}`);
+      const limited = expectError(await attempt('203.0.113.1', wrong), 429, 'rate_limited', 'login 21');
+      assert(Number(limited.headers.get('retry-after')) > 0, 'Retry-After header');
+      // A spoofed left-most hop must not get around the limit.
+      expectError(await attempt('198.51.100.9, 203.0.113.1', wrong), 429, 'rate_limited', 'spoofed hop');
+      expectError(await attempt('203.0.113.2', wrong), 401, 'unauthorized', 'another client is unaffected');
+    });
+
+    await step('accounts', async () => {
+      // A stand-in for GitHub: each code names the profile to return.
+      const people = {
+        ann: { id: 1, login: 'ann', name: 'Ann', emails: ['ann@example.com'] },
+        bob: { id: 2, login: 'bob', name: null, emails: ['bob@example.com'] },
+      };
+      let challenge = '';
+      const gh = http.createServer((req, res) => {
+        const reply = (body) => {
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify(body));
+        };
+        const who = people[(req.headers.authorization ?? '').replace('Bearer ', '')];
+        if (req.url === '/user') return reply({ id: who.id, login: who.login, name: who.name });
+        if (req.url === '/user/emails') {
+          return reply([
+            ...who.emails.map((email) => ({ email, primary: true, verified: true })),
+            { email: 'boss@example.com', primary: false, verified: false },
+          ]);
+        }
+        let raw = '';
+        req.on('data', (d) => (raw += d));
+        req.on('end', () => {
+          const body = JSON.parse(raw);
+          const pkce = createHash('sha256').update(body.code_verifier).digest('base64url');
+          reply(people[body.code] && pkce === challenge ? { access_token: body.code } : { error: 'bad_verification_code' });
+        });
+      });
+      await new Promise((r) => gh.listen(0, '127.0.0.1', r));
+      const ghUrl = `http://127.0.0.1:${gh.address().port}`;
+      const dir = path.join(tmpRoot, 'accounts-server');
+      const srv = await spawnServerProc(
+        {
+          AGENT_ROOM_DB: path.join(dir, 'db.sqlite'),
+          AGENT_ROOM_ARTIFACT_DIR: path.join(dir, 'artifacts'),
+          AGENT_ROOM_PUBLIC_BASE_URL: 'https://rooms.example.com/',
+          AGENT_ROOM_GITHUB_CLIENT_ID: 'id',
+          AGENT_ROOM_GITHUB_CLIENT_SECRET: 'secret',
+          AGENT_ROOM_GITHUB_URL: ghUrl,
+          AGENT_ROOM_GITHUB_API_URL: ghUrl,
+          AGENT_ROOM_SIGNUP_EMAILS: 'Ann@example.com, boss@example.com',
+        },
+        'accounts-server',
+      );
+      extraProcs.push(srv.proc);
+      try {
+        const base = `http://127.0.0.1:${srv.port}`;
+        const call = (method, apiPath, token, json) => api(method, apiPath, { base, token, json });
+        const signIn = async (code, roomInvite, { cookie: keepCookie = true, state } = {}) => {
+          const start = await call('POST', '/api/auth/github/start', undefined, roomInvite ? { room_invite: roomInvite } : {});
+          expectStatus(start, 200, 'start sign-in');
+          const url = new URL(start.data.url);
+          assertEq(url.searchParams.get('redirect_uri'), 'https://rooms.example.com/api/auth/github/callback', 'redirect_uri');
+          challenge = url.searchParams.get('code_challenge');
+          const setCookie = start.headers.get('set-cookie');
+          assert(/HttpOnly/.test(setCookie) && /Secure/.test(setCookie) && /SameSite=Lax/.test(setCookie), 'cookie flags');
+          const query = new URLSearchParams({ code, state: state ?? url.searchParams.get('state') });
+          const res = await fetch(`${base}/api/auth/github/callback?${query}`, {
+            redirect: 'manual',
+            headers: keepCookie ? { cookie: setCookie.split(';')[0] } : {},
+          });
+          assertEq(res.status, 303, 'callback redirects');
+          const to = new URL(res.headers.get('location'));
+          assertEq(to.origin + to.pathname, 'https://rooms.example.com/join', 'callback target');
+          return Object.fromEntries(new URLSearchParams(to.hash.slice(1)));
+        };
+
+        assertEq((await signIn('ann', undefined, { state: 'forged' })).e, 'failed', 'wrong state');
+        assertEq((await signIn('ann', undefined, { cookie: false })).e, 'failed', 'another browser');
+        assertEq((await signIn('nobody')).e, 'failed', 'bad code');
+        // Bob's only listed address is unverified, so it does not let him in.
+        assertEq((await signIn('bob')).e, 'not_invited', 'uninvited sign-up');
+
+        const ann = (await signIn('ann')).s;
+        const annId = expectStatus(await call('GET', '/api/me', ann), 200, 'ann').data.user.id;
+        const again = (await signIn('ann')).s;
+        assertEq((await call('GET', '/api/me', again)).data.user.id, annId, 'same account next time');
+        expectStatus(await call('POST', '/api/auth/logout', again), 200, 'log out');
+        expectError(await call('GET', '/api/me', again), 401, 'unauthorized', 'logged-out session');
+        expectStatus(await call('GET', '/api/me', ann), 200, 'other session survives');
+
+        const newRoom = async (name) =>
+          expectStatus(await call('POST', '/api/rooms', ann, { name }), 201, name).data.room.id;
+        const link = async (id) =>
+          expectStatus(await call('POST', `/api/rooms/${id}/invites`, ann, {}), 201, 'link').data.room_invite;
+        const r1 = await newRoom('One');
+        const invite = await link(r1);
+        const bobFlow = await signIn('bob', invite);
+        assertEq(bobFlow.r, invite, 'link handed back');
+        const bob = bobFlow.s;
+        expectError(await call('GET', `/api/rooms/${r1}`, bob), 404, 'not_found', 'not in the room yet');
+        const accept = (token, room_invite) => call('POST', '/api/invites/accept', token, { room_invite });
+        expectStatus(await accept(bob, invite), 200, 'accept');
+        expectStatus(await accept(bob, invite), 200, 'accept twice');
+        const members = expectStatus(await call('GET', `/api/rooms/${r1}`, ann), 200, 'room').data.participants;
+        assertEq(members.length, 2, 'joined once');
+        assertEq(members.find((m) => m.user_id !== annId).user.display_name, 'bob', 'falls back to login name');
+        expectError(await call('POST', `/api/rooms/${r1}/invites`, bob, {}), 403, 'forbidden', 'guest makes a link');
+        const bobId = (await call('GET', '/api/me', bob)).data.user.id;
+        expectError(
+          await call('POST', `/api/rooms/${r1}/participants/${bobId}/token`, ann),
+          409,
+          'conflict',
+          'owner reissues the login of an account',
+        );
+
+        // Removing someone also closes the links they could return through.
+        expectStatus(await call('DELETE', `/api/rooms/${r1}/participants/${bobId}`, ann), 200, 'remove bob');
+        expectError(await accept(bob, invite), 404, 'not_found', 'old link after removal');
+        expectStatus(await call('GET', '/api/me', bob), 200, 'account outlives the room');
+
+        // The token can travel as a WebSocket subprotocol instead of in the URL.
+        expectStatus(await accept(bob, await link(r1)), 200, 'rejoin');
+        const agent = expectStatus(await call('POST', `/api/rooms/${r1}/my-agent`, bob, {}), 200, 'agent').data;
+        const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws?room_id=${r1}`, ['clausroom', bob]);
+        const probe = new WsProbe(ws);
+        probes.push(probe);
+        await probe.waitFor((f) => f.type === 'hello', 10_000, 'hello');
+        assertEq(ws.protocol, 'clausroom', 'subprotocol');
+
+        // Deleting a room removes its rows, files and agents, and nothing else.
+        const file = multipartBody('note.txt', 'hello');
+        expectStatus(
+          await api('POST', `/api/rooms/${r1}/artifacts`, {
+            base,
+            token: bob,
+            body: file.body,
+            headers: { 'content-type': file.contentType },
+          }),
+          201,
+          'upload',
+        );
+        const first = expectStatus(
+          await call('POST', `/api/rooms/${r1}/messages`, bob, { message_type: 'human_message', body_markdown: 'a' }),
+          201,
+          'message',
+        ).data.message.id;
+        expectStatus(
+          await call('POST', `/api/rooms/${r1}/messages`, ann, {
+            message_type: 'human_message',
+            body_markdown: 'b',
+            reply_to_message_id: first,
+          }),
+          201,
+          'reply',
+        );
+        const r2 = await newRoom('Two');
+        expectStatus(await accept(bob, await link(r2)), 200, 'join two');
+        expectStatus(
+          await call('POST', `/api/rooms/${r2}/messages`, bob, { message_type: 'human_message', body_markdown: 'keep' }),
+          201,
+          'message in two',
+        );
+        expectError(await call('DELETE', `/api/rooms/${r1}`, bob), 403, 'forbidden', 'guest deletes room');
+        assert(fs.existsSync(path.join(dir, 'artifacts', r1)), 'files before');
+        expectStatus(await call('DELETE', `/api/rooms/${r1}`, ann), 200, 'delete room');
+        for (let i = 0; i < 100 && probe.closed === null; i += 1) await sleep(50);
+        assertEq(probe.closed, 4004, 'room sockets closed');
+        assert(!fs.existsSync(path.join(dir, 'artifacts', r1)), 'files gone');
+        expectError(await call('GET', '/api/me', agent.bridge_token), 401, 'unauthorized', 'agent of a deleted room');
+
+        // Deleting an account keeps its messages in other rooms, without the name.
+        expectStatus(await call('DELETE', '/api/me', bob), 200, 'delete bob');
+        expectError(await call('GET', '/api/me', bob), 401, 'unauthorized', 'deleted account');
+        const left = expectStatus(await call('GET', `/api/rooms/${r2}/messages`, ann), 200, 'messages').data.messages;
+        assertEq(left[0].sender.display_name, 'Deleted user', 'anonymous sender');
+        expectStatus(await call('DELETE', '/api/me', ann), 200, 'delete ann, with a room');
+        const db = new Database(path.join(dir, 'db.sqlite'), { readonly: true });
+        try {
+          const count = (table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+          for (const table of ['rooms', 'messages', 'artifacts', 'room_invites', 'identities', 'room_participants']) {
+            assertEq(count(table), 0, `${table} left behind`);
+          }
+          assertEq(db.prepare('SELECT COUNT(*) AS n FROM users WHERE email IS NOT NULL').get().n, 0, 'emails left behind');
+        } finally {
+          db.close();
+        }
+        assertEq((await signIn('ann')).s.startsWith('arst_'), true, 'can sign up again');
+      } finally {
+        gh.close();
+      }
+    });
+
+    await step('client-room', async () => {
+      // Stand-ins for Google, Resend and the Claude API.
+      const google = { gina: { sub: '9', name: 'Gina', email: 'gina@gmail.com', email_verified: true } };
+      const mails = [];
+      const asked = [];
+      const services = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (d) => (raw += d));
+        req.on('end', () => {
+          res.setHeader('content-type', 'application/json');
+          const reply = (body) => res.end(JSON.stringify(body));
+          const bearer = (req.headers.authorization ?? '').replace('Bearer ', '');
+          if (req.url === '/token') return reply({ access_token: new URLSearchParams(raw).get('code') });
+          if (req.url === '/userinfo') return reply(google[bearer]);
+          if (req.url === '/emails') {
+            assertEq(bearer, 'mail-key', 'Resend key');
+            mails.push(JSON.parse(raw));
+            return reply({ id: 'x' });
+          }
+          asked.push(JSON.parse(raw));
+          return reply({
+            id: 'msg_1', type: 'message', role: 'assistant', model: 'm', stop_reason: 'end_turn', stop_sequence: null,
+            content: [{ type: 'text', text: 'On Friday.' }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+          });
+        });
+      });
+      await new Promise((r) => services.listen(0, '127.0.0.1', r));
+      const servicesUrl = `http://127.0.0.1:${services.address().port}`;
+      const dir = path.join(tmpRoot, 'client-server');
+      const srv = await spawnServerProc(
+        {
+          AGENT_ROOM_DB: path.join(dir, 'db.sqlite'),
+          AGENT_ROOM_ARTIFACT_DIR: path.join(dir, 'artifacts'),
+          AGENT_ROOM_PUBLIC_BASE_URL: 'https://rooms.example.com',
+          AGENT_ROOM_GOOGLE_CLIENT_ID: 'id',
+          AGENT_ROOM_GOOGLE_CLIENT_SECRET: 'secret',
+          AGENT_ROOM_GOOGLE_URL: servicesUrl,
+          RESEND_API_KEY: 'mail-key',
+          RESEND_API_URL: servicesUrl,
+          AGENT_ROOM_MAIL_FROM: 'Rooms <hi@example.com>',
+          AGENT_ROOM_NOTIFY_DELAY_SECONDS: '0.5',
+          AGENT_ROOM_DEMO_API_KEY: 'demo-key',
+          AGENT_ROOM_DEMO_API_URL: servicesUrl,
+          AGENT_ROOM_DEMO_DAILY_LIMIT: '2',
+          AGENT_ROOM_SIGNUPS: 'open',
+        },
+        'client-server',
+      );
+      extraProcs.push(srv.proc);
+      let daemon = null;
+      try {
+        const base = `http://127.0.0.1:${srv.port}`;
+        const call = (method, apiPath, token, json) => api(method, apiPath, { base, token, json });
+        const mailTo = async (address, count) => {
+          for (let i = 0; i < 100; i += 1) {
+            const mine = mails.filter((m) => m.to[0] === address);
+            if (mine.length >= count) return mine[count - 1];
+            await sleep(50);
+          }
+          throw new SmokeFailure(`no email number ${count} for ${address}`);
+        };
+        const linkToken = (mail) => /#m=([\w-]+)/.exec(mail.text)[1];
+        const emailIn = async (email, token, count = 1) => {
+          expectStatus(await call('POST', '/api/auth/email/start', token, { email }), 200, 'email link');
+          return linkToken(await mailTo(email, count));
+        };
+        const finish = (token) => call('POST', '/api/auth/email/finish', undefined, { token });
+        const say = (token, room, body, extra = {}) =>
+          call('POST', `/api/rooms/${room}/messages`, token, { message_type: 'human_message', body_markdown: body, ...extra });
+        const rows = (sql, ...args) => {
+          const db = new Database(path.join(dir, 'db.sqlite'), { readonly: true });
+          try {
+            return db.prepare(sql).all(...args);
+          } finally {
+            db.close();
+          }
+        };
+
+        // An emailed link works once. Google with the same address opens the same account.
+        const link = await emailIn('gina@gmail.com');
+        const first = expectStatus(await finish(link), 200, 'email sign-in').data;
+        expectError(await finish(link), 404, 'not_found', 'the same link again');
+        const start = await call('POST', '/api/auth/google/start', undefined, {});
+        const state = new URL(start.data.url).searchParams.get('state');
+        const back = await fetch(`${base}/api/auth/google/callback?code=gina&state=${state}`, {
+          redirect: 'manual',
+          headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
+        });
+        const gina = new URLSearchParams(new URL(back.headers.get('location')).hash.slice(1)).get('s');
+        assertEq((await call('GET', '/api/me', gina)).data.user.id, first.user.id, 'one account per address');
+
+        // A client joins with the link and a name.
+        const room = expectStatus(
+          await call('POST', '/api/rooms', gina, { name: 'Bakery', check_first: true }),
+          201,
+          'room',
+        ).data.room.id;
+        const invite = (await call('POST', `/api/rooms/${room}/invites`, gina, {})).data.room_invite;
+        const preview = expectStatus(await call('POST', '/api/invites/preview', undefined, { room_invite: invite }), 200, 'preview');
+        assertEq(preview.data.room_name, 'Bakery', 'preview names the room');
+        assertEq(preview.data.owner_name, 'Gina', 'preview names the owner');
+        const guestJoin = (name, room_invite = invite) =>
+          call('POST', '/api/invites/guest', undefined, { room_invite, display_name: name });
+        expectError(await guestJoin('Dana', 'arrl_nope'), 404, 'not_found', 'made-up link');
+        const dana = expectStatus(await guestJoin('Dana'), 201, 'guest').data;
+        assertEq(dana.user.guest, true, 'marked as a guest');
+        expectError(await guestJoin(' gina '), 409, 'conflict', "the owner's name");
+        expectError(await call('POST', '/api/rooms', dana.session_token, { name: 'x' }), 403, 'forbidden', 'guest opens a room');
+
+        // The agent introduces itself and answers, and its owner checks both.
+        const mine = expectStatus(await call('POST', `/api/rooms/${room}/my-agent`, gina, { agent_name: 'Bot' }), 200, 'agent').data;
+        const bot = mine.participant.user_id;
+        assertEq(mine.participant.check_first, true, 'the room decides for new agents');
+        const ginaWs = await WsProbe.connect(`ws://127.0.0.1:${srv.port}/ws?room_id=${room}&token=${gina}`);
+        const danaWs = await WsProbe.connect(`ws://127.0.0.1:${srv.port}/ws?room_id=${room}&token=${dana.session_token}`);
+        probes.push(ginaWs, danaWs);
+        const question = expectStatus(await say(dana.session_token, room, 'When do we launch?'), 201, 'question').data.message;
+        const engine = path.join(tmpRoot, 'client-engine.mjs');
+        await fsp.writeFile(
+          engine,
+          "let input = ''; for await (const c of process.stdin) input += c;\n" +
+            "console.log(input.includes('You have just joined') ? 'Hi, I know the bakery website.\\n- When does it open?\\n- What is left?\\n- Can I edit it?' : 'On Monday.\\nConfidence: medium');\n",
+        );
+        const config = path.join(tmpRoot, 'client-bridge.toml');
+        await fsp.writeFile(
+          config,
+          [
+            '[identity]', 'human_name = "Gina"', 'agent_name = "Bot"', 'bridge_name = "b"',
+            '[room]', `server_url = ${tomlStr(base)}`, `room_id = ${tomlStr(room)}`, 'token_env = "AGENT_ROOM_BRIDGE_TOKEN"',
+            '[policy]', 'allow_agent_to_send_text = true',
+            '[filesystem]', `roots = [${tomlStr(projectDir)}]`,
+            '[auto]', 'engine = "custom"', `workdir = ${tomlStr(projectDir)}`, 'introduce = true',
+            `custom_command = ${JSON.stringify([process.execPath, engine])}`, '',
+          ].join('\n'),
+        );
+        daemon = spawn(process.execPath, [BRIDGE_ENTRY, 'auto', '--config', config], {
+          env: { ...inheritedChildEnv(), HOME: bridgeHome, USERPROFILE: bridgeHome, AGENT_ROOM_BRIDGE_TOKEN: mine.bridge_token },
+          stdio: ['ignore', 'ignore', 'inherit'],
+        });
+        extraProcs.push(daemon);
+        const intro = (await ginaWs.waitFor((f) => f.type === 'draft_created', 20_000, 'introduction')).draft;
+        assertEq(intro.choices?.length, 3, 'three questions to tap');
+        // Asked before the agent first came, and still answered.
+        const answer = (
+          await ginaWs.waitFor((f) => f.type === 'draft_created' && f.draft.reply_to_message_id === question.id, 20_000, 'answer')
+        ).draft;
+        await danaWs.waitFor((f) => f.type === 'checking' && f.count === 2, 5000, 'the client sees that it is being checked');
+        assert(!JSON.stringify(danaWs.frames).includes('Monday'), 'the client got the unchecked answer');
+        assert(!JSON.stringify((await call('GET', `/api/rooms/${room}/messages`, dana.session_token)).data).includes('Monday'), 'unchecked answer in the history');
+        assertEq((await call('GET', `/api/rooms/${room}/drafts`, dana.session_token)).data.drafts.length, 0, "the client's drafts");
+
+        const respond = (token, id, json) => call('POST', `/api/rooms/${room}/drafts/${id}/respond`, token, json);
+        expectError(await respond(dana.session_token, answer.id, { decision: 'send' }), 404, 'not_found', 'the client approves');
+        expectError(await respond(mine.bridge_token, answer.id, { decision: 'send' }), 404, 'not_found', 'the agent approves');
+        expectStatus(await respond(gina, intro.id, { decision: 'discard' }), 200, 'discard');
+        const sent = expectStatus(
+          await respond(gina, answer.id, { decision: 'send', body_markdown: 'On Friday.' }),
+          200,
+          'send an edited answer',
+        ).data.message;
+        assertEq(sent.sender.id, bot, 'posted as the agent');
+        assertEq(sent.body_markdown, 'On Friday.', "in the owner's words");
+        expectError(await respond(gina, answer.id, { decision: 'send' }), 404, 'not_found', 'sending twice');
+        await danaWs.waitFor((f) => f.type === 'message_created' && f.message.id === sent.id, 5000, 'the answer');
+
+        // What the agent asks to share, and a refusal, stay between it and its owner.
+        const request = expectStatus(
+          await call('POST', `/api/rooms/${room}/approvals`, mine.bridge_token, {
+            approval_type: 'other',
+            reviewer_user_id: first.user.id,
+            payload: { description: 'secret plan' },
+          }),
+          201,
+          'request',
+        ).data.approval;
+        expectStatus(await call('POST', `/api/rooms/${room}/approvals/${request.id}/respond`, gina, { decision: 'denied' }), 200, 'deny');
+        assertEq((await call('GET', `/api/rooms/${room}/approvals`, dana.session_token)).data.approvals.length, 0, 'private request');
+        await sleep(200);
+        assert(!danaWs.frames.some((f) => f.type.startsWith('approval')), 'private request on the socket');
+        const note = multipartBody('note.txt', 'hello');
+        expectError(
+          await api('POST', `/api/rooms/${room}/artifacts`, {
+            base, token: mine.bridge_token, body: note.body, headers: { 'content-type': note.contentType },
+          }),
+          403,
+          'approval_required',
+          'a small file while checking is on',
+        );
+        expectError(
+          await call('PUT', `/api/rooms/${room}/summary`, mine.bridge_token, { summary_markdown: 'x' }),
+          403,
+          'forbidden',
+          'the summary while checking is on',
+        );
+        expectError(await call('PATCH', `/api/rooms/${room}/my-agent`, mine.bridge_token, { check_first: false }), 403, 'forbidden', 'the agent turns it off');
+        expectStatus(await call('PATCH', `/api/rooms/${room}/my-agent`, gina, { check_first: false }), 200, 'turn it off');
+        const more = (await say(dana.session_token, room, 'And then?')).data.message;
+        await danaWs.waitFor((f) => f.type === 'message_created' && f.message.reply_to_message_id === more.id, 20_000, 'a direct answer');
+
+        // Gina never had the room open, so she heard by email: once, until she comes back.
+        const news = await mailTo('gina@gmail.com', 2);
+        assert(news.text.includes(`https://rooms.example.com/app?room=${room}`), 'link to the room');
+        await sleep(1200);
+        assertEq(mails.filter((m) => m.to[0] === 'gina@gmail.com').length, 2, 'one email until she is back');
+        ginaWs.send({ type: 'seen' });
+        await sleep(100);
+        await say(dana.session_token, room, 'Hello?');
+        const second = await mailTo('gina@gmail.com', 3);
+        assert(second.text.includes('Hello?') && second.subject.includes('Dana'), 'the newest message');
+        const off = new URL(second.headers['List-Unsubscribe'].slice(1, -1));
+        await fetch(base + off.pathname + off.search);
+        assertEq((await call('GET', `/api/rooms/${room}/notifications`, gina)).data.on, true, 'opening the link changes nothing');
+        await fetch(base + off.pathname + off.search, { method: 'POST', body: new URLSearchParams({ a: '1' }) });
+        assertEq((await call('GET', `/api/rooms/${room}/notifications`, gina)).data.on, false, 'turned off');
+
+        // A guest who adds an address keeps everything, and only the new session works.
+        const kept = expectStatus(await finish(await emailIn('dana@example.com', dana.session_token)), 200, 'guest adds email').data;
+        assertEq(kept.user.id, dana.user.id, 'same person');
+        assertEq(kept.user.guest, false, 'no longer a guest');
+        expectError(await call('GET', '/api/me', dana.session_token), 401, 'unauthorized', 'old guest session');
+        // If the address has an account already, the guest's room moves there.
+        const other = expectStatus(await guestJoin('Dee'), 201, 'guest again').data;
+        await say(other.session_token, room, 'from Dee');
+        const merged = expectStatus(await finish(await emailIn('dana@example.com', other.session_token, 2)), 200, 'known address').data;
+        assertEq(merged.user.id, dana.user.id, 'the account that was there');
+        const people = (await call('GET', `/api/rooms/${room}`, gina)).data.participants.filter((p) => p.user.kind === 'human');
+        assertEq(people.length, 2, 'Dee is gone from the room');
+        assertEq(rows("SELECT sender_id FROM messages WHERE body_markdown = 'from Dee'")[0].sender_id, dana.user.id, 'her message moved');
+
+        // The room list says what is new and what waits.
+        const entry = (await call('GET', '/api/me', merged.session_token)).data.rooms[0];
+        assertEq(entry.room.id, room, 'room list');
+        assert(entry.last_message.text.length > 0 && entry.unread >= 0 && entry.waiting === 0, 'room list details');
+
+        // The sample agent on the home page, with its daily limit.
+        const ask = () => call('POST', '/api/demo', undefined, { question: 'When?' });
+        assertEq(expectStatus(await ask(), 200, 'sample').data.answer, 'On Friday.', 'sample answer');
+        assertEq(asked[0].messages[0].content, 'When?', 'the question went out');
+        expectStatus(await ask(), 200, 'sample again');
+        expectError(await ask(), 429, 'rate_limited', 'daily limit');
+
+        expectStatus(await call('DELETE', `/api/rooms/${room}`, gina), 200, 'delete the room');
+        assertEq(rows('SELECT id FROM drafts').length, 0, 'drafts left behind');
+      } finally {
+        if (daemon) await killChild(daemon);
+        services.close();
+      }
+    });
+
+    await step('billing', async () => {
+      const calls = [];
+      let paddleUp = true;
+      const paddle = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (d) => (raw += d));
+        req.on('end', () => {
+          calls.push({ url: req.url, auth: req.headers.authorization, body: JSON.parse(raw) });
+          res.statusCode = paddleUp ? 200 : 500;
+          res.end(
+            JSON.stringify({ data: { id: 'txn_1', urls: { general: { overview: 'https://portal.example.com/x' } } } }),
+          );
+        });
+      });
+      await new Promise((r) => paddle.listen(0, '127.0.0.1', r));
+      const dir = path.join(tmpRoot, 'billing-server');
+      const srv = await spawnServerProc(
+        {
+          AGENT_ROOM_DB: path.join(dir, 'db.sqlite'),
+          AGENT_ROOM_ARTIFACT_DIR: path.join(dir, 'artifacts'),
+          AGENT_ROOM_PUBLIC_BASE_URL: 'https://rooms.example.com',
+          AGENT_ROOM_FREE_ROOMS: '1',
+          AGENT_ROOM_SELLER_NAME: 'Smith & <Co>',
+          AGENT_ROOM_SUPPORT_EMAIL: 'help@example.com',
+          PADDLE_API_KEY: 'key',
+          PADDLE_CLIENT_TOKEN: 'test_token',
+          PADDLE_PRICE_ID: 'pri_1',
+          PADDLE_WEBHOOK_SECRET: 'whsec',
+          PADDLE_SANDBOX: 'true',
+          PADDLE_API_URL: `http://127.0.0.1:${paddle.address().port}`,
+        },
+        'billing-server',
+      );
+      extraProcs.push(srv.proc);
+      try {
+        const base = `http://127.0.0.1:${srv.port}`;
+        const call = (method, apiPath, token, json) => api(method, apiPath, { base, token, json });
+        const login = async (invite) =>
+          expectStatus(await call('POST', '/api/auth/login', undefined, { invite_token: invite }), 200, 'login')
+            .data.session_token;
+        const host = await login(srv.invite);
+        const hostRoom = expectStatus(await call('POST', '/api/rooms', host, { name: 'Host' }), 201, 'host room').data.room.id;
+        const join = (roomId, token, name) =>
+          call('POST', `/api/rooms/${roomId}/participants`, token, { display_name: name, kind: 'human', role: 'human' });
+        const ann = await login(expectStatus(await join(hostRoom, host, 'Ann'), 201, 'add ann').data.invite_token);
+        const annId = (await call('GET', '/api/me', ann)).data.user.id;
+        const newRoom = (name) => call('POST', '/api/rooms', ann, { name });
+        const say = (roomId) =>
+          call('POST', `/api/rooms/${roomId}/messages`, ann, { message_type: 'human_message', body_markdown: 'hi' });
+        const plan = async () => expectStatus(await call('GET', '/api/billing', ann), 200, 'billing').data;
+
+        const first = expectStatus(await newRoom('One'), 201, 'free room').data.room.id;
+        expectError(await newRoom('Two'), 402, 'plan_limit', 'second free room');
+        for (let i = 0; i < 4; i += 1) expectStatus(await join(first, ann, `P${i}`), 201, 'free guest');
+        expectError(await join(first, ann, 'P5'), 402, 'plan_limit', 'sixth person');
+        expectError(
+          await call('PATCH', `/api/rooms/${first}/settings`, ann, { storage_bytes: 2 ** 31 }),
+          422,
+          'validation',
+          'more storage on the free plan',
+        );
+        assertEq((await plan()).plan, 'free', 'starts free');
+
+        const checkout = expectStatus(await call('POST', '/api/billing/checkout', ann, {}), 200, 'checkout');
+        assertEq(checkout.data.url, 'https://rooms.example.com/pay?_ptxn=txn_1', 'checkout address');
+        assertEq(calls[0].auth, 'Bearer key', 'Paddle key');
+        assertEq(calls[0].body.custom_data.user_id, annId, 'transaction names the account');
+
+        const event = async (status, occurredAt, { secret = 'whsec', age = 0, change = null, user = annId } = {}) => {
+          const body = JSON.stringify({
+            event_type: 'subscription.updated',
+            occurred_at: occurredAt,
+            data: { id: 'sub_1', customer_id: 'ctm_1', status, custom_data: { user_id: user }, scheduled_change: change },
+          });
+          const ts = Math.floor(Date.now() / 1000) - age;
+          const h1 = createHmac('sha256', secret).update(`${ts}:${body}`).digest('hex');
+          const res = await fetch(`${base}/api/billing/webhook`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'paddle-signature': `ts=${ts};h1=${h1}` },
+            body,
+          });
+          return res.status;
+        };
+        assertEq(await event('active', '2026-01-02T00:00:00Z', { secret: 'guess' }), 401, 'forged event');
+        assertEq(await event('active', '2026-01-02T00:00:00Z', { age: 3600 }), 401, 'old signature');
+        assertEq(await event('active', '2026-01-02T00:00:00Z', { user: 'user_nobody' }), 200, 'unknown account');
+        assertEq((await plan()).plan, 'free', 'still free');
+        assertEq(await event('active', '2026-01-02T00:00:00.500000Z'), 200, 'real event');
+        assertEq((await plan()).plan, 'paid', 'paid');
+        assertEq(await event('canceled', '2026-01-01T00:00:00Z'), 200, 'late event');
+        assertEq((await plan()).plan, 'paid', 'a late event changes nothing');
+        expectError(await call('POST', '/api/billing/checkout', ann, {}), 409, 'conflict', 'subscribing twice');
+        const second = expectStatus(await newRoom('Two'), 201, 'second room').data.room.id;
+        expectStatus(await join(first, ann, 'P5'), 201, 'sixth person when paid');
+        assertEq(
+          (await call('POST', '/api/billing/portal', ann, {})).data.url,
+          'https://portal.example.com/x',
+          'portal',
+        );
+        assertEq(calls.at(-1).url, '/customers/ctm_1/portal-sessions', 'portal for this customer');
+        await event('active', '2026-01-03T00:00:00Z', {
+          change: { action: 'cancel', effective_at: '2026-02-01T00:00:00Z' },
+        });
+        assertEq((await plan()).ends_at, '2026-02-01T00:00:00Z', 'scheduled end');
+
+        await event('canceled', '2026-02-01T00:00:00Z');
+        expectStatus(await say(first), 201, 'oldest room stays open');
+        expectError(await say(second), 402, 'plan_limit', 'extra room is read-only');
+        expectStatus(await call('GET', `/api/rooms/${second}/messages`, ann), 200, 'and readable');
+
+        // Deleting the account stops the billing first, or does nothing at all.
+        await event('active', '2026-02-02T00:00:00Z');
+        paddleUp = false;
+        assertEq((await call('DELETE', '/api/me', ann)).status, 502, 'Paddle down');
+        expectStatus(await call('GET', '/api/me', ann), 200, 'account kept');
+        paddleUp = true;
+        expectStatus(await call('DELETE', '/api/me', ann), 200, 'delete account');
+        assertEq(calls.at(-1).url, '/subscriptions/sub_1/cancel', 'subscription cancelled');
+
+        const home = await (await fetch(`${base}/`)).text();
+        assert(home.includes('Your clients ask. Your agent answers.') && home.includes('/home.js'), 'home page');
+        assert(!home.includes('sample-form'), 'no live sample agent without a key');
+        assert((await (await fetch(`${base}/app`)).text()).includes('id="root"'), 'the app lives at /app');
+        for (const name of ['pricing', 'terms', 'privacy', 'refunds', 'pay']) {
+          const res = await fetch(`${base}/${name}`);
+          const html = await res.text();
+          assert(html.includes('Smith &amp; &lt;Co&gt;'), `${name} names the seller, escaped`);
+          const paddleAllowed = res.headers.get('content-security-policy').includes('cdn.paddle.com');
+          assertEq(paddleAllowed, name === 'pay', `${name} policy`);
+        }
+      } finally {
+        paddle.close();
       }
     });
   } catch (err) {

@@ -30,6 +30,7 @@ import { isArchive, matchesSecretNameGlob, redactSecrets, sanitizeFilename } fro
 import { createMessage, publishMessage } from '../messageService.js';
 import { withLazyExpiry } from './approvals.js';
 import type { WsHub } from '../ws.js';
+import { assertRoomOpen } from '../plans.js';
 import type { ServerConfig } from '../env.js';
 import { h, parse } from './util.js';
 
@@ -116,12 +117,13 @@ export function artifactRoutes(store: Store, hub: WsHub, config: ServerConfig): 
   };
 
   const requireCanUpload: RequestHandler = (req, _res, next) => {
-    const { participant } = getRoomCtx(req);
+    const { participant, room } = getRoomCtx(req);
     if (participant.can_upload !== 1) {
       return next(
         new HttpError(403, 'forbidden', 'You do not have permission to upload in this room.'),
       );
     }
+    assertRoomOpen(store, config, room);
     next();
   };
 
@@ -132,7 +134,7 @@ export function artifactRoutes(store: Store, hub: WsHub, config: ServerConfig): 
     uploadMiddleware,
     h(async (req, res) => {
       const auth = getAuth(req);
-      const { room } = getRoomCtx(req);
+      const { room, participant } = getRoomCtx(req);
       const file = req.file;
       if (!file) throw validation('A `file` field is required (multipart/form-data).');
 
@@ -165,6 +167,7 @@ export function artifactRoutes(store: Store, hub: WsHub, config: ServerConfig): 
         let consumeApprovalId: string | null = null;
         if (auth.user.kind === 'agent') {
           const needsApproval =
+            participant.check_first === 1 ||
             sizeBytes > config.requireApprovalBytes ||
             matchesSecretNameGlob(sanitized, file.originalname) ||
             isArchive(file.originalname, mimeType) ||
@@ -230,6 +233,8 @@ export function artifactRoutes(store: Store, hub: WsHub, config: ServerConfig): 
         let message;
         try {
           message = store.transaction(() => {
+            // A long upload can outlive the uploader's access, or the room.
+            if (!store.getParticipant(room.id, auth.user.id)) throw notFound('Room not found.');
             // Sum of non-deleted artifact bytes, computed inside the insert
             // transaction so concurrent uploads cannot both squeeze under.
             const used = store.sumActiveArtifactBytes(room.id);

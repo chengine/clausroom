@@ -2,20 +2,12 @@ interface WordmarkProps {
   size?: 'sm' | 'lg';
 }
 
+/** `lg` leaves the crab out: the sign-in card has Claus standing on top of it. */
 export function Wordmark({ size = 'sm' }: WordmarkProps) {
-  const px = size === 'lg' ? 36 : 24;
   return (
     <span className={`wordmark wordmark--${size}`}>
-      <img
-        className="wordmark__glyph"
-        src="/claus.png"
-        width={px}
-        height={px}
-        alt=""
-        aria-hidden="true"
-        style={{ imageRendering: 'pixelated', objectFit: 'contain' }}
-      />
-      <span className="wordmark__text">clausroom</span>
+      {size === 'sm' && <img src="/claus.png" width={30} height={30} alt="" />}
+      clausroom
     </span>
   );
 }

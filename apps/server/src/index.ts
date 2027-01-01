@@ -21,6 +21,10 @@ import { nowIso, Store, type UserRow } from './db.js';
 import { authMiddleware, isSessionExpired } from './auth.js';
 import { MessageRateLimiter } from './policy.js';
 import { WsHub } from './ws.js';
+import { Notifier } from './notify.js';
+import { demoRoutes } from './routes/demo.js';
+import { draftRoutes } from './routes/drafts.js';
+import { mailOffRoutes } from './routes/mailOff.js';
 import { startRetentionSweep } from './retention.js';
 import { mountStatic, resolveWebDist } from './static.js';
 import { authRoutes } from './routes/auth.js';
@@ -33,6 +37,10 @@ import { messageRoutes } from './routes/messages.js';
 import { artifactRoutes } from './routes/artifacts.js';
 import { approvalRoutes } from './routes/approvals.js';
 import { exportRoutes } from './routes/export.js';
+import { accountRoutes, signInRoutes } from './routes/accounts.js';
+import { billingRoutes, paddleRoutes } from './routes/billing.js';
+import { siteRoutes } from './site.js';
+import { securityHeaders } from './securityHeaders.js';
 
 /**
  * First-run bootstrap: with an empty users table, create the admin "Host"
@@ -137,30 +145,42 @@ function main(): void {
   }
 
   const hub = new WsHub(store, config);
+  const notifier = Notifier.start(store, config);
+  if (notifier) hub.onNews = (roomId) => notifier.touch(roomId);
   const rateLimiter = new MessageRateLimiter();
   // Retention sweep: once on boot, then every 10 minutes (unref()'d interval).
   const stopRetentionSweep = startRetentionSweep(store);
 
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', config.trustProxy);
+
+  app.use(securityHeaders(config));
 
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true });
   });
+
+  app.use('/api', paddleRoutes(store, config));
 
   // JSON body limit: 1 MB (413 too_large — mapped in the error handler).
   app.use(express.json({ limit: 1048576 }));
 
   // /api/auth/login (no auth) + /api/me (self-authenticated).
   app.use('/api', authRoutes(store, config));
+  if (config.demo) app.use('/api', demoRoutes(config.demo));
+  app.use('/api', signInRoutes(store, hub, config));
   // Everything else under /api requires a session or bridge token.
   app.use('/api', authMiddleware(store, config.sessionTtlDays));
+  app.use('/api', accountRoutes(store, hub, config));
+  app.use('/api', billingRoutes(store, config));
   app.use('/api', roomRoutes(store, config, hub));
-  app.use('/api', participantRoutes(store));
+  app.use('/api', participantRoutes(store, hub, config));
   app.use('/api', myAgentRoutes(store, hub, config));
   app.use('/api', pauseRoutes(store, hub, config));
   app.use('/api', summaryRoutes(store, hub, config));
   app.use('/api', messageRoutes(store, hub, config, rateLimiter));
+  app.use('/api', draftRoutes(store, hub, config));
   app.use('/api', artifactRoutes(store, hub, config));
   app.use('/api', approvalRoutes(store, hub));
   app.use('/api', exportRoutes(store));
@@ -169,6 +189,20 @@ function main(): void {
   app.use('/api', (_req: Request, _res: Response, next: NextFunction) => {
     next(notFound('Unknown API route.'));
   });
+
+  app.use(mailOffRoutes(store));
+
+  if (config.site) {
+    app.use(
+      siteRoutes(config.site, {
+        freeRooms: config.freeRooms ?? 1,
+        freeStorage: config.roomStorageBytes,
+        paidStorage: config.maxRoomStorageBytes,
+        payments: config.paddle !== null,
+        demo: config.demo !== null,
+      }),
+    );
+  }
 
   // Static web UI with SPA fallback (or inline info page when not built).
   mountStatic(app, resolveWebDist(config.webDist));
@@ -217,6 +251,7 @@ function main(): void {
     if (shuttingDown) return;
     shuttingDown = true;
     stopRetentionSweep();
+    notifier?.stop();
     hub.close();
     server.close(() => {
       store.close();

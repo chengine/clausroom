@@ -39,7 +39,7 @@ export function Composer({ participants, meId, colorOf, canSend, onSend }: Compo
     const trimmed = body.trim();
     if (!trimmed || sending || !canSend) return;
     // '/continue' composer command: post the canonical room-wide turn-grant
-    // message instead (same message the sidebar Continue button sends).
+    // message instead (same message the Keep going button sends).
     const isContinue = trimmed.toLowerCase() === '/continue';
     setSending(true);
     setError(null);
@@ -68,7 +68,7 @@ export function Composer({ participants, meId, colorOf, canSend, onSend }: Compo
   const remaining = DEFAULTS.MAX_BODY_CHARS - body.length;
 
   return (
-    <div className="composer card">
+    <div className="composer">
       <div className="composer__recipients" role="group" aria-label="Recipients">
         <span className="composer__to">to</span>
         <button
@@ -102,7 +102,7 @@ export function Composer({ participants, meId, colorOf, canSend, onSend }: Compo
           className="composer__input"
           placeholder={
             canSend
-              ? 'Write a message — Enter to send, Shift+Enter for a new line'
+              ? 'Write a message'
               : 'You are an observer in this room and cannot send messages.'
           }
           value={body}
@@ -114,13 +114,12 @@ export function Composer({ participants, meId, colorOf, canSend, onSend }: Compo
         />
         <button
           type="button"
-          className="btn btn--primary composer__send"
+          className="btn btn--primary btn--icon composer__send"
           onClick={() => void send()}
           disabled={!canSend || sending || body.trim().length === 0}
           aria-label="Send message"
         >
           <SendIcon size={16} />
-          <span>{sending ? 'Sending…' : 'Send'}</span>
         </button>
       </div>
 
@@ -132,8 +131,8 @@ export function Composer({ participants, meId, colorOf, canSend, onSend }: Compo
         ) : (
           <span className="composer__hint">
             {recipients.length === 0
-              ? 'Visible to the whole room.'
-              : 'Addressed — everyone still sees it; recipients treat it as directed at them.'}
+              ? 'Everyone in the room sees this. Enter sends, Shift+Enter adds a line.'
+              : 'Everyone still sees this. It is marked as meant for the people you picked.'}
           </span>
         )}
         {remaining < DEFAULTS.MAX_BODY_CHARS * 0.1 && (

@@ -14,6 +14,8 @@ import {
   DEFAULTS,
   RespondApprovalRequestSchema,
   genId,
+  type Approval,
+  type WsServerFrame,
 } from '@clausroom/protocol';
 import { conflict, forbidden, notFound, validation } from '../errors.js';
 import { getAuth, getRoomCtx, roomGuard } from '../auth.js';
@@ -38,15 +40,34 @@ export function withLazyExpiry(store: Store, row: ApprovalRow, now = Date.now())
   return row;
 }
 
+/** "Tim let Tim's Claude share bookings.csv." */
+function describeDecision(reviewer: string, agent: string, approval: Approval): string {
+  const { filename } = approval.payload;
+  const what = {
+    artifact_upload: typeof filename === 'string' ? `share ${filename.slice(0, 128)}` : 'share a file',
+    shell_command: 'run a command',
+    code_edit: 'change files',
+    other: 'go ahead',
+  }[approval.approval_type];
+  return approval.status === 'approved'
+    ? `${reviewer} let ${agent} ${what}.`
+    : `${reviewer} did not let ${agent} ${what}.`;
+}
+
 export function approvalRoutes(store: Store, hub: WsHub): Router {
   const router = Router();
+
+  const announce = (roomId: string, row: ApprovalRow, frame: WsServerFrame): void => {
+    if (row.private === 0) hub.broadcast(roomId, frame);
+    else hub.sendTo(roomId, [row.reviewer_user_id, row.requested_by], frame);
+  };
 
   router.post(
     '/rooms/:id/approvals',
     roomGuard(store),
     h(async (req, res) => {
       const auth = getAuth(req);
-      const { room } = getRoomCtx(req);
+      const { room, participant } = getRoomCtx(req);
       if (auth.tokenKind !== 'bridge') {
         throw forbidden('Only agent bridge tokens can request approvals.');
       }
@@ -74,11 +95,12 @@ export function approvalRoutes(store: Store, hub: WsHub): Router {
         resolved_at: null,
         expires_at: new Date(Date.parse(now) + DEFAULTS.APPROVAL_TTL_MS).toISOString(),
         consumed_at: null,
+        private: participant.check_first,
       };
       store.insertApproval(row);
 
       const approval = toApproval(row);
-      hub.broadcast(room.id, { type: 'approval_created', approval });
+      announce(room.id, row, { type: 'approval_created', approval });
       res.status(201).json({ approval });
     }),
   );
@@ -88,6 +110,7 @@ export function approvalRoutes(store: Store, hub: WsHub): Router {
     roomGuard(store),
     h(async (req, res) => {
       const { room } = getRoomCtx(req);
+      const userId = getAuth(req).user.id;
       let statusFilter: string | undefined;
       if (req.query.status !== undefined) {
         const parsed = ApprovalStatusSchema.safeParse(req.query.status);
@@ -99,6 +122,7 @@ export function approvalRoutes(store: Store, hub: WsHub): Router {
       const now = Date.now();
       const rows = store
         .listApprovals(room.id)
+        .filter((row) => row.private === 0 || [row.reviewer_user_id, row.requested_by].includes(userId))
         .map((row) => withLazyExpiry(store, row, now))
         .filter((row) => statusFilter === undefined || row.status === statusFilter);
       res.status(200).json({ approvals: rows.map(toApproval) });
@@ -131,16 +155,21 @@ export function approvalRoutes(store: Store, hub: WsHub): Router {
       if (!updated) throw notFound('No such approval in this room.');
       const approval = toApproval(updated);
 
-      hub.broadcast(room.id, { type: 'approval_resolved', approval });
+      announce(room.id, updated, { type: 'approval_resolved', approval });
 
       // system_event message sent by the System user (broadcast + MSG logged).
       const systemUser = store.getSystemUser();
-      if (systemUser) {
+      const isPublic = updated.private === 0 || body.decision === 'approved';
+      if (systemUser && isPublic) {
         createAndBroadcastMessage(store, hub, {
           roomId: room.id,
           sender: systemUser,
           messageType: 'system_event',
-          bodyMarkdown: `Approval ${approval.id} (${approval.approval_type}) ${body.decision} by ${auth.user.display_name}.`,
+          bodyMarkdown: describeDecision(
+            auth.user.display_name,
+            store.getUserById(updated.requested_by)?.display_name ?? 'an agent',
+            approval,
+          ),
         });
       }
 

@@ -7,12 +7,19 @@ import path from 'node:path';
 import { minimatch } from 'minimatch';
 import { DEFAULTS, REDACTION_PATTERNS, SECRET_NAME_GLOBS } from '@clausroom/protocol';
 import type { Store } from './db.js';
+import { HttpError } from './errors.js';
 
 /** Any run of 2000+ base64-alphabet chars — reject with 422 inline_blob. */
 const INLINE_BLOB_RE = /[A-Za-z0-9+/=]{2000,}/;
 
-export function hasInlineBlob(body: string): boolean {
+function hasInlineBlob(body: string): boolean {
   return INLINE_BLOB_RE.test(body);
+}
+
+/** Refuse file content pasted into a message. */
+export function checkBody(body: string): void {
+  if (!hasInlineBlob(body)) return;
+  throw new HttpError(422, 'inline_blob', 'Do not inline file content; upload an artifact instead.');
 }
 
 /** Compiled once at module load; String.replace resets lastIndex, so reuse is safe. */
@@ -96,6 +103,41 @@ export function countTrailingAgentRun(store: Store, roomId: string): number {
     break;
   }
   return run;
+}
+
+/**
+ * Fixed-window limiter for failed logins, keyed by client IP. Successful logins
+ * are never counted.
+ */
+export class FailedLoginLimiter {
+  private readonly windows = new Map<string, { count: number; resetAt: number }>();
+
+  constructor(
+    private readonly max: number = DEFAULTS.FAILED_LOGINS_PER_MIN,
+    private readonly windowMs = 60_000,
+  ) {}
+
+  /** Seconds until this IP may try again, or 0 if it may try now. */
+  retryAfterSeconds(ip: string, now = Date.now()): number {
+    const window = this.windows.get(ip);
+    if (!window || window.resetAt <= now || window.count < this.max) return 0;
+    return Math.ceil((window.resetAt - now) / 1000);
+  }
+
+  recordFailure(ip: string, now = Date.now()): void {
+    const window = this.windows.get(ip);
+    if (window && window.resetAt > now) {
+      window.count += 1;
+      return;
+    }
+    // Entries are inserted in resetAt order, so expired ones are at the front.
+    for (const [key, old] of this.windows) {
+      if (old.resetAt > now) break;
+      this.windows.delete(key);
+    }
+    this.windows.delete(ip);
+    this.windows.set(ip, { count: 1, resetAt: now + this.windowMs });
+  }
 }
 
 /**

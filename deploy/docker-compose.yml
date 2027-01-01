@@ -27,6 +27,8 @@ services:
       AGENT_ROOM_ARTIFACT_DIR: "/data/artifacts"
       AGENT_ROOM_MAX_UPLOAD_BYTES: "104857600" # 100 MiB absolute upload cap
       AGENT_ROOM_REQUIRE_APPROVAL_BYTES: "1048576" # agent uploads >1 MiB need approval
-      AGENT_ROOM_MAX_AUTO_TURNS: "3" # consecutive agent messages before a human must speak
+      # Tailscale Serve reaches the container through the Docker bridge network.
+      AGENT_ROOM_TRUST_PROXY: "loopback, uniquelocal"
+      AGENT_ROOM_MAX_AUTO_TURNS: "50" # consecutive agent messages before a human must speak
       # Shown in UI copy/paste snippets; set to your Tailscale Serve URL.
       AGENT_ROOM_PUBLIC_BASE_URL: "https://clausroom-host.YOUR-TAILNET.ts.net"

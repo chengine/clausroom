@@ -3,12 +3,10 @@ import type { AddParticipantRequest, Participant } from '@clausroom/protocol';
 import type { AddParticipantResult, RotateTokenResult } from '../api.js';
 import { errorText } from '../api.js';
 import {
-  agentOnboardingText,
-  bridgeToml,
-  claudeMcpAddCommand,
-  exportTokenLine,
   guestJoinLink,
   humanOnboardingText,
+  roomInviteText,
+  roomLink,
 } from '../snippets.js';
 import { CopyButton } from './CopyButton.js';
 import { BotIcon, KeyIcon, PersonIcon, RefreshIcon, XIcon } from './icons.js';
@@ -24,6 +22,9 @@ interface OwnerDrawerProps {
   nameOf: (userId: string) => string;
   onAddParticipant: (body: AddParticipantRequest) => Promise<AddParticipantResult>;
   onRotateToken: (userId: string) => Promise<RotateTokenResult>;
+  onRemoveParticipant: (userId: string) => Promise<void>;
+  onCreateLink: () => Promise<{ room_invite: string; expires_at: string }>;
+  onRevokeLinks: () => Promise<void>;
 }
 
 interface MintedToken {
@@ -32,6 +33,9 @@ interface MintedToken {
   tokenKind: 'invite' | 'bridge';
   participantName: string;
   ownerHumanName: string;
+  joinCommand?: string;
+  /** The agent belongs to whoever is looking. */
+  mine: boolean;
 }
 
 export function OwnerDrawer({
@@ -45,6 +49,9 @@ export function OwnerDrawer({
   nameOf,
   onAddParticipant,
   onRotateToken,
+  onRemoveParticipant,
+  onCreateLink,
+  onRevokeLinks,
 }: OwnerDrawerProps) {
   const [displayName, setDisplayName] = useState('');
   const [kind, setKind] = useState<'human' | 'agent'>('agent');
@@ -55,7 +62,32 @@ export function OwnerDrawer({
   const [error, setError] = useState<string | null>(null);
   const [minted, setMinted] = useState<MintedToken | null>(null);
 
+  const [link, setLink] = useState<{ url: string; expiresAt: string } | null>(null);
+  const [linkNote, setLinkNote] = useState<string | null>(null);
+
   if (!open) return null;
+
+  async function createLink() {
+    setError(null);
+    setLinkNote(null);
+    try {
+      const { room_invite, expires_at } = await onCreateLink();
+      setLink({ url: roomLink(serverUrl, room_invite), expiresAt: expires_at });
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  async function revokeLinks() {
+    setError(null);
+    try {
+      await onRevokeLinks();
+      setLink(null);
+      setLinkNote('All links to this room are off.');
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
 
   const humanParticipants = participants.filter((p) => p.user.kind === 'human');
 
@@ -85,6 +117,8 @@ export function OwnerDrawer({
           participantName: name,
           ownerHumanName:
             kind === 'agent' ? nameOf(ownerUserId || meId) : name,
+          joinCommand: result.join_command,
+          mine: (ownerUserId || meId) === meId,
         });
       }
       setDisplayName('');
@@ -99,7 +133,7 @@ export function OwnerDrawer({
     if (rotateBusy) return;
     if (
       !window.confirm(
-        `Regenerate the token for ${p.user.display_name}? Their current tokens stop working immediately.`,
+        `Make a new ${p.user.kind === 'agent' ? 'command' : 'sign-in link'} for ${p.user.display_name}? The old one stops working immediately.`,
       )
     ) {
       return;
@@ -111,11 +145,13 @@ export function OwnerDrawer({
       const token = result.bridge_token ?? result.invite_token;
       if (token) {
         setMinted({
-          title: `New token for ${p.user.display_name}`,
+          title: `New ${result.bridge_token ? 'command' : 'link'} for ${p.user.display_name}`,
           token,
           tokenKind: result.bridge_token ? 'bridge' : 'invite',
           participantName: p.user.display_name,
           ownerHumanName: p.user.owner_user_id ? nameOf(p.user.owner_user_id) : p.user.display_name,
+          joinCommand: result.join_command,
+          mine: p.user.owner_user_id === meId,
         });
       }
     } catch (err) {
@@ -124,6 +160,97 @@ export function OwnerDrawer({
       setRotateBusy(null);
     }
   }
+
+  async function remove(p: Participant) {
+    if (rotateBusy) return;
+    const agents = participants.some((a) => a.user.owner_user_id === p.user_id);
+    if (
+      !window.confirm(
+        `Remove ${p.user.display_name}${agents ? ' and their agents' : ''} from this room? They lose access immediately. Their messages stay.`,
+      )
+    ) {
+      return;
+    }
+    setRotateBusy(p.user_id);
+    setError(null);
+    try {
+      await onRemoveParticipant(p.user_id);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setRotateBusy(null);
+    }
+  }
+
+  const tokenForm = (
+    <form className="drawer__form" onSubmit={submit}>
+      <label className="field">
+        <span className="field__label">Display name</span>
+        <input
+          className="input"
+          type="text"
+          value={displayName}
+          maxLength={100}
+          placeholder={kind === 'agent' ? "e.g. Teacher's Agent" : 'e.g. Teacher'}
+          onChange={(e) => setDisplayName(e.target.value)}
+        />
+      </label>
+
+      <div className="field">
+        <span className="field__label">Kind</span>
+        <div className="segmented">
+          <button
+            type="button"
+            className={`segmented__btn${kind === 'human' ? ' segmented__btn--on' : ''}`}
+            onClick={() => setKind('human')}
+          >
+            <PersonIcon size={13} /> Person
+          </button>
+          <button
+            type="button"
+            className={`segmented__btn${kind === 'agent' ? ' segmented__btn--on' : ''}`}
+            onClick={() => setKind('agent')}
+          >
+            <BotIcon size={13} /> Agent
+          </button>
+        </div>
+      </div>
+
+      {kind === 'human' ? (
+        <label className="field">
+          <span className="field__label">Role</span>
+          <select
+            className="input"
+            value={humanRole}
+            onChange={(e) => setHumanRole(e.target.value === 'observer' ? 'observer' : 'human')}
+          >
+            <option value="human">can write</option>
+            <option value="observer">can only read</option>
+          </select>
+        </label>
+      ) : (
+        <label className="field">
+          <span className="field__label">Belongs to</span>
+          <select
+            className="input"
+            value={ownerUserId || meId}
+            onChange={(e) => setOwnerUserId(e.target.value)}
+          >
+            {humanParticipants.map((p) => (
+              <option key={p.user_id} value={p.user_id}>
+                {p.user.display_name}
+                {p.user_id === meId ? ' (you)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      <button className="btn btn--primary" type="submit" disabled={busy || !displayName.trim()}>
+        {busy ? 'Adding…' : `Add ${kind === 'human' ? 'person' : kind}`}
+      </button>
+    </form>
+  );
 
   return (
     <div className="drawer-overlay" onClick={onClose}>
@@ -141,81 +268,50 @@ export function OwnerDrawer({
         </header>
 
         <section className="drawer__section">
-          <h3 className="drawer__subtitle">Add participant</h3>
-          <form className="drawer__form" onSubmit={submit}>
-            <label className="field">
-              <span className="field__label">Display name</span>
-              <input
-                className="input"
-                type="text"
-                value={displayName}
-                maxLength={100}
-                placeholder={kind === 'agent' ? "e.g. Teacher's Agent" : 'e.g. Teacher'}
-                onChange={(e) => setDisplayName(e.target.value)}
-              />
-            </label>
-
-            <div className="field">
-              <span className="field__label">Kind</span>
-              <div className="segmented">
-                <button
-                  type="button"
-                  className={`segmented__btn${kind === 'human' ? ' segmented__btn--on' : ''}`}
-                  onClick={() => setKind('human')}
-                >
-                  <PersonIcon size={13} /> Human
-                </button>
-                <button
-                  type="button"
-                  className={`segmented__btn${kind === 'agent' ? ' segmented__btn--on' : ''}`}
-                  onClick={() => setKind('agent')}
-                >
-                  <BotIcon size={13} /> Agent
-                </button>
+            <h3 className="drawer__subtitle">Invite people</h3>
+            <p className="sidebar__hint">
+              Anyone with the link can type their name and ask a question. They need no account and no
+              agent.
+            </p>
+            {link && (
+              <div className="token-box">
+                <code className="token-box__value">{link.url}</code>
               </div>
-            </div>
-
-            {kind === 'human' ? (
-              <label className="field">
-                <span className="field__label">Role</span>
-                <select
-                  className="input"
-                  value={humanRole}
-                  onChange={(e) => setHumanRole(e.target.value === 'observer' ? 'observer' : 'human')}
-                >
-                  <option value="human">human — can chat</option>
-                  <option value="observer">observer — read-only</option>
-                </select>
-              </label>
-            ) : (
-              <label className="field">
-                <span className="field__label">Steered by (approvals reviewer)</span>
-                <select
-                  className="input"
-                  value={ownerUserId || meId}
-                  onChange={(e) => setOwnerUserId(e.target.value)}
-                >
-                  {humanParticipants.map((p) => (
-                    <option key={p.user_id} value={p.user_id}>
-                      {p.user.display_name}
-                      {p.user_id === meId ? ' (you)' : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
             )}
+            {link && (
+              <div className="drawer__actions">
+                <CopyButton text={roomInviteText(roomName, link.url)} label="Copy with a message" />
+                <CopyButton text={link.url} label="Copy only the link" />
+              </div>
+            )}
+            {link && (
+              <p className="field__hint">
+                Works until {new Date(link.expiresAt).toLocaleDateString()}. Copy it now: it is not
+                shown again.
+              </p>
+            )}
+            {linkNote && <p className="field__hint" role="status">{linkNote}</p>}
+            <div className="drawer__actions">
+              <button type="button" className="btn btn--primary btn--sm" onClick={() => void createLink()}>
+                Create invite link
+              </button>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => void revokeLinks()}>
+                Turn off all links
+              </button>
+            </div>
+          </section>
 
-            <button className="btn btn--primary" type="submit" disabled={busy || !displayName.trim()}>
-              {busy ? 'Adding…' : `Add ${kind}`}
-            </button>
-          </form>
+        <section className="drawer__section">
+            <details className="modal__more">
+              <summary>Add someone by hand</summary>
+              {tokenForm}
+            </details>
         </section>
 
         <section className="drawer__section">
-          <h3 className="drawer__subtitle">Tokens</h3>
+          <h3 className="drawer__subtitle">In this room</h3>
           <p className="sidebar__hint">
-            Raw tokens are shown exactly once. Regenerating revokes every previous token for that
-            participant.
+            A new link or command replaces the old one, which stops working.
           </p>
           <ul className="rotate-list">
             {participants
@@ -233,7 +329,15 @@ export function OwnerDrawer({
                     onClick={() => void rotate(p)}
                   >
                     <RefreshIcon size={13} />
-                    {rotateBusy === p.user_id ? 'Rotating…' : 'Regenerate token'}
+                    {rotateBusy === p.user_id ? 'Working…' : p.user.kind === 'agent' ? 'New command' : 'New link'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    disabled={rotateBusy !== null}
+                    onClick={() => void remove(p)}
+                  >
+                    <XIcon size={13} /> Remove
                   </button>
                 </li>
               ))}
@@ -246,7 +350,6 @@ export function OwnerDrawer({
       {minted && (
         <TokenModal
           minted={minted}
-          roomId={roomId}
           roomName={roomName}
           serverUrl={serverUrl}
           onClose={() => setMinted(null)}
@@ -258,25 +361,15 @@ export function OwnerDrawer({
 
 function TokenModal({
   minted,
-  roomId,
   roomName,
   serverUrl,
   onClose,
 }: {
   minted: MintedToken;
-  roomId: string;
   roomName: string;
   serverUrl: string;
   onClose: () => void;
 }) {
-  const agentInput = {
-    serverUrl,
-    roomId,
-    agentName: minted.participantName,
-    ownerHumanName: minted.ownerHumanName,
-    bridgeToken: minted.token,
-  };
-
   return (
     <div className="modal-overlay" onClick={(e) => e.stopPropagation()}>
       <div className="modal card" role="dialog" aria-label="One-time token">
@@ -291,7 +384,7 @@ function TokenModal({
         </header>
 
         <p className="modal__warning">
-          This {minted.tokenKind === 'bridge' ? 'bridge token is' : 'invite link is'} shown{' '}
+          This {minted.tokenKind === 'bridge' ? 'command is' : 'invite link is'} shown{' '}
           <strong>once</strong>. Copy it now and share it over a private channel.
         </p>
 
@@ -336,34 +429,21 @@ function TokenModal({
           </>
         ) : (
           <>
-            <div className="token-box">
-              <code className="token-box__value">{minted.token}</code>
-              <CopyButton text={minted.token} label="Copy token" />
-            </div>
+            <p className="modal__text">
+              {minted.mine ? '' : `Send this to ${minted.ownerHumanName}. `}
+              It goes in a terminal, in the project the agent should know about.
+            </p>
             <div className="snippet">
-              <div className="snippet__head">
-                <span className="snippet__title">~/.clausroom/bridge.toml</span>
-                <CopyButton text={bridgeToml(agentInput)} label="Copy" />
+              <pre className="snippet__pre">{minted.joinCommand}</pre>
+              <CopyButton text={minted.joinCommand ?? ''} label="Copy command" />
+            </div>
+            <details className="modal__more">
+              <summary>Show only the token</summary>
+              <div className="token-box">
+                <code className="token-box__value">{minted.token}</code>
+                <CopyButton text={minted.token} label="Copy token" />
               </div>
-              <pre className="snippet__pre">{bridgeToml(agentInput)}</pre>
-            </div>
-            <div className="snippet">
-              <div className="snippet__head">
-                <span className="snippet__title">Bridge token env var</span>
-                <CopyButton text={exportTokenLine(minted.token)} label="Copy" />
-              </div>
-              <pre className="snippet__pre">{exportTokenLine(minted.token)}</pre>
-            </div>
-            <div className="snippet">
-              <div className="snippet__head">
-                <span className="snippet__title">Connect Claude Code</span>
-                <CopyButton text={claudeMcpAddCommand()} label="Copy" />
-              </div>
-              <pre className="snippet__pre">{claudeMcpAddCommand()}</pre>
-            </div>
-            <div className="modal__foot">
-              <CopyButton text={agentOnboardingText(agentInput)} label="Copy full setup snippet" />
-            </div>
+            </details>
           </>
         )}
       </div>

@@ -41,6 +41,18 @@ function stateFilePath(scope: string): string {
   return path.join(clausroomDir(), 'state', `${safe}.json`);
 }
 
+/** True once per scope and name on this computer, then false for good. */
+export function firstTime(scope: string, name: string): boolean {
+  const file = stateFilePath(`${scope}.${name}`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try {
+    fs.writeFileSync(file, '{}\n', { flag: 'wx' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Load the persisted cursor for a scope; missing/corrupt files yield an empty cursor. */
 export function loadCursor(scope: string): CursorState {
   try {

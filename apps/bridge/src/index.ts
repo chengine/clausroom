@@ -16,7 +16,8 @@
  *                           (from the room's "Add my agent" flow), write
  *                           bridge.toml with SAFE LOCAL DEFAULTS, print/run the
  *                           token export + `claude mcp add` lines, then check
- *                           connectivity.
+ *                           connectivity. Asks whether the agent may answer on
+ *                           its own; on yes, continues as `auto`.
  */
 
 import { Command } from 'commander';
@@ -30,8 +31,10 @@ import {
 import { policySummary } from './policy.js';
 import { resolveDownloadsDir } from './state.js';
 
-async function runCheck(configPath: string | undefined): Promise<number> {
-  const out = (line: string) => process.stdout.write(`${line}\n`);
+/** `brief`: one line when all is well (failures are always spelled out). */
+async function runCheck(configPath: string | undefined, brief = false): Promise<number> {
+  const say = (line: string) => process.stdout.write(`${line}\n`);
+  const out = brief ? () => {} : say;
   const fail = (line: string) => process.stderr.write(`${line}\n`);
 
   let cfg;
@@ -84,6 +87,7 @@ async function runCheck(configPath: string | undefined): Promise<number> {
       `room:      OK — "${info.room.name}", ${info.participants.length} participant(s), ` +
         `agents_paused=${info.room.agents_paused}, my_role=${info.my_role}`,
     );
+    if (brief) say(`Connected to "${info.room.name}".`);
   } catch (err) {
     fail(`room:      FAILED — ${err instanceof Error ? err.message : String(err)}`);
     return 1;
@@ -104,7 +108,7 @@ program
       'exposing MCP tools (stdio) to a local coding agent, plus an autonomous ' +
       'auto-responder (`auto`) that drives a local engine.',
   )
-  .version('0.1.2');
+  .version('0.1.4');
 
 program
   .command('mcp')
@@ -169,16 +173,26 @@ program
   .option('-c, --config <path>', `path to bridge.toml (default: ${DEFAULT_CONFIG_PATH})`)
   .option('-p, --project <dir>', 'project directory to expose as filesystem.roots (default: prompt, else cwd)')
   .option('-y, --yes', 'assume defaults and overwrite an existing config without prompting')
+  .option('--auto', 'let your agent answer on its own right away (default: prompt, else off)')
+  .option('--share-files', 'let your agent send files from the project to the room (default: prompt, else off)')
   .option('--print', 'print what would be written/run without touching anything')
-  .action(async (blob: string, opts: { config?: string; project?: string; yes?: boolean; print?: boolean }) => {
+  .action(async (blob: string, opts: { config?: string; project?: string; yes?: boolean; auto?: boolean; shareFiles?: boolean; print?: boolean }) => {
     try {
       const { runJoin } = await import('./join.js');
       const result = await runJoin(blob, opts);
       if (!result.runCheck) {
         process.exit(0);
       }
-      const code = await runCheck(result.configPath);
-      process.exit(code);
+      const code = await runCheck(result.configPath, true);
+      const { autoCommand } = result;
+      if (code !== 0 || !autoCommand) process.exit(code);
+      const { runAutoResponder } = await import('./auto.js');
+      await runAutoResponder(result.configPath, (roomName) => {
+        process.stdout.write(
+          `Your agent is now answering in "${roomName}". Keep this window open; press Ctrl-C to stop.\n` +
+            `To start it again later:\n${autoCommand}\n\n`,
+        );
+      });
     } catch (err) {
       process.stderr.write(
         `${err instanceof ConfigError ? err.message : `join failed: ${err instanceof Error ? err.message : String(err)}`}\n`,

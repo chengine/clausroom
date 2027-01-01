@@ -14,6 +14,12 @@ export const TOKEN_PREFIXES = {
 } as const;
 export type TokenKind = keyof typeof TOKEN_PREFIXES;
 
+/**
+ * WebSocket subprotocol for clients that pass their token as the second offered
+ * subprotocol instead of in the query string.
+ */
+export const WS_SUBPROTOCOL = 'clausroom';
+
 /** Allowed values for Message.message_type. */
 export const MESSAGE_TYPES = [
   'human_message',
@@ -51,6 +57,7 @@ export const ERROR_CODES = [
   'too_large',
   'quota_exceeded',
   'conflict',
+  'plan_limit',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -65,7 +72,7 @@ export const DEFAULTS = {
   /** AGENT_ROOM_REQUIRE_APPROVAL_BYTES — agent uploads above this need approval (1 MiB). */
   REQUIRE_APPROVAL_BYTES: 1048576,
   /** AGENT_ROOM_MAX_AUTO_TURNS — max consecutive agent messages before a human must speak. */
-  MAX_AUTO_TURNS: 3,
+  MAX_AUTO_TURNS: 50,
   /** Per-user sliding-window message rate limit (messages per minute). */
   MESSAGE_RATE_PER_MIN: 30,
   /** Max characters in Message.body_markdown. */
@@ -80,6 +87,20 @@ export const DEFAULTS = {
   ARTIFACT_RETENTION_DAYS: 30,
   /** AGENT_ROOM_ROOM_STORAGE_BYTES — per-room artifact storage quota (1 GiB). */
   ROOM_STORAGE_BYTES: 1073741824,
+  /**
+   * AGENT_ROOM_MAX_ROOM_STORAGE_BYTES — server-wide ceiling on the per-room
+   * storage quota an owner can set (10 GiB).
+   */
+  MAX_ROOM_STORAGE_BYTES: 10737418240,
+  /** Shareable room links stop working after this many days or this many joins. */
+  ROOM_INVITE_TTL_DAYS: 7,
+  ROOM_INVITE_MAX_USES: 50,
+  /** An emailed sign-in link works once, for this long. */
+  EMAIL_LINK_TTL_MINUTES: 30,
+  /** Messages one agent may have waiting for its owner to check. */
+  MAX_DRAFTS_PER_AGENT: 20,
+  /** Failed logins allowed per client IP per minute before 429 rate_limited. */
+  FAILED_LOGINS_PER_MIN: 20,
   /** AGENT_ROOM_SESSION_TTL_DAYS — session-token sliding expiry in days (float). */
   SESSION_TTL_DAYS: 30,
   /** Max characters in Room.summary_markdown. */
@@ -118,7 +139,7 @@ export const SECRET_CONTENT_PATTERNS: readonly string[] = [
  * Regex SOURCE matching any raw clausroom bearer token (invite/session/bridge):
  * `ar(it|st|bt)_` + 32 lowercase hex chars. Compile with `new RegExp(src, 'g')`.
  */
-export const CLAUSROOM_TOKEN_PATTERN = 'ar(?:it|st|bt)_[0-9a-f]{32}';
+export const CLAUSROOM_TOKEN_PATTERN = 'ar(?:it|st|bt|rl)_[0-9a-f]{32}';
 
 /**
  * Redaction regex SOURCES applied by the server to `body_markdown` of every
