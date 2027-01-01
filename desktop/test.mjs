@@ -114,7 +114,9 @@ try {
     return page;
   };
   const shot = async (page, name) => {
-    if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `app-${name}.png`) });
+    if (!process.env.SHOTS) return;
+    await page.waitForTimeout(400); // let switches finish moving
+    await page.screenshot({ path: path.join(process.env.SHOTS, `app-${name}.png`) });
   };
 
   let page = await open();
