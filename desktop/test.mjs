@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { _electron } from 'playwright-core';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clausroom-app-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'clausroom-app-')));
 const dir = (name) => {
   fs.mkdirSync(path.join(tmp, name), { recursive: true });
   return path.join(tmp, name);
@@ -25,6 +25,22 @@ const bin = dir('bin');
 const calls = path.join(tmp, 'claude-calls.txt');
 
 function installClaude() {
+  if (windows) {
+    // The app starts only real programs there, so build one with the compiler Windows ships.
+    const source = path.join(tmp, 'claude.cs');
+    fs.writeFileSync(
+      source,
+      `using System; using System.IO;
+class Claude { static void Main(string[] a) {
+  if (a.Length > 0 && a[0] == "mcp") { File.AppendAllText(@"${calls}", string.Join(" ", a) + "\n"); return; }
+  Console.In.ReadToEnd();
+  Console.WriteLine("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"v3 wants a money object.\"}");
+} }`,
+    );
+    const csc = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    execFileSync(csc, ['/nologo', `/out:${path.join(bin, 'claude.exe')}`, source], { stdio: 'inherit' });
+    return;
+  }
   const script = [
     '#!/bin/sh',
     `[ "$1" = mcp ] && { printf '%s\\n' "$*" >> '${calls}'; exit 0; }`,
@@ -84,7 +100,8 @@ try {
     api('POST', `/rooms/${room}/messages`, me, { message_type: 'human_message', body_markdown: text });
 
   const env = { ...process.env, HOME: home, USERPROFILE: home, SHELL: '/bin/sh' };
-  env.PATH = windows ? process.env.PATH : `${bin}:/usr/bin:/bin`;
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'PATH') delete env[key]; // "Path" on Windows
+  env.PATH = windows ? `${bin};${process.env.PATH}` : `${bin}:/usr/bin:/bin`;
   const flags = [`--user-data-dir=${dir('data')}`, ...(process.getuid?.() === 0 ? ['--no-sandbox', '--disable-gpu'] : [])];
   const open = async (...args) => {
     app = await _electron.launch({
@@ -121,73 +138,69 @@ try {
     ok('asks for Claude Code when it is missing', true);
     await shot(page, 'no-claude');
   }
-  if (windows) {
-    // A stand-in .exe is not practical; the rest is the same code as on the Mac.
-    await app.close();
-  } else {
-    installClaude();
-    if (missing) await page.getByRole('button', { name: 'I have it now' }).click();
-    ok('both permissions start off', (await page.getByRole('switch', { checked: true }).count()) === 0);
-    ok('needs a folder first', await page.getByRole('button', { name: 'Connect', exact: true }).isDisabled());
+  installClaude();
+  if (missing) await page.getByRole('button', { name: 'I have it now' }).click();
+  ok('both permissions start off', (await page.getByRole('switch', { checked: true }).count()) === 0);
+  ok('needs a folder first', await page.getByRole('button', { name: 'Connect', exact: true }).isDisabled());
 
-    const pick = async (folder) => {
-      await app.evaluate(({ dialog }, f) => {
-        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] });
-      }, folder);
-      await page.getByRole('button', { name: /Folder your agent may use/ }).click();
-    };
-    await pick(home);
-    await page.getByText('That folder holds everything you have').waitFor();
-    ok('refuses the whole home folder', true);
-    await pick(project);
-    await page.getByRole('switch', { name: 'Answer on its own' }).check();
-    await shot(page, 'connect');
-    await page.getByRole('button', { name: 'Connect', exact: true }).click();
-    await page.getByText('Answering on its own.').waitFor({ timeout: 30_000 });
-    ok('connects and watches the room', true);
+  const pick = async (folder) => {
+    await app.evaluate(({ dialog }, f) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] });
+    }, folder);
+    await page.getByRole('button', { name: /Folder your agent may use/ }).click();
+  };
+  await pick(home);
+  await page.getByText('That folder holds everything you have').waitFor();
+  ok('refuses the whole home folder', true);
+  await pick(project);
+  await page.getByRole('switch', { name: 'Answer on its own' }).check();
+  await shot(page, 'connect');
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByText('Answering on its own.').waitFor({ timeout: 30_000 });
+  ok('connects and watches the room', true);
 
-    const added = fs.readFileSync(calls, 'utf8');
-    ok('Claude Code starts the app’s own bridge', /ELECTRON_RUN_AS_NODE=1/.test(added) && /cli\.mjs mcp --config/.test(added), added);
-    const config = fs.readFileSync(path.join(home, '.clausroom', 'bridge.toml'), 'utf8');
-    ok('file sharing stays off', /allow_agent_to_upload_files\s*=\s*false/.test(config));
-    ok('token file is private', (fs.statSync(path.join(tmp, 'data', 'rooms.json')).mode & 0o077) === 0);
+  const added = fs.readFileSync(calls, 'utf8');
+  ok('Claude Code starts the app’s own bridge', /ELECTRON_RUN_AS_NODE=1/.test(added) && /cli\.mjs mcp --config/.test(added), added);
+  const config = fs.readFileSync(path.join(home, '.clausroom', 'bridge.toml'), 'utf8');
+  ok('file sharing stays off', /allow_agent_to_upload_files\s*=\s*false/.test(config));
+  // Windows keeps other people out through the folder it is in, not a file mode.
+  if (!windows) ok('token file is private', (fs.statSync(path.join(tmp, 'data', 'rooms.json')).mode & 0o077) === 0);
 
-    // Run the registered command the way Claude Code would.
-    const line = added.split('\n').find((l) => l.startsWith('mcp add'));
-    const [program, script] = line.split(' -- ')[1].split(' mcp --config ')[0].split(/ (?=\/\S*cli\.mjs$)/);
-    const help = execFileSync(program, [script, '--help'], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8' });
-    ok('that command works', help.includes('clausroom-bridge'));
+  // Run the registered command the way Claude Code would.
+  const line = added.split('\n').find((l) => l.startsWith('mcp add'));
+  const [program, script] = line.split(' -- ')[1].split(' mcp --config ')[0].split(/ (?=(?:\/|[A-Za-z]:\\)\S*cli\.mjs$)/);
+  const help = execFileSync(program, [script, '--help'], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8' });
+  ok('that command works', help.includes('clausroom-bridge'));
 
-    await say('Did the refund field change?');
-    await until('an answer', async () => (await messages()).some((m) => m.body_markdown === 'v3 wants a money object.'), 60_000);
-    ok('answers in the room', true);
-    await shot(page, 'room');
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await shot(page, 'room-dark');
+  await say('Did the refund field change?');
+  await until('an answer', async () => (await messages()).some((m) => m.body_markdown === 'v3 wants a money object.'), 60_000);
+  ok('answers in the room', true);
+  await shot(page, 'room');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await shot(page, 'room-dark');
 
-    await page.getByRole('switch', { name: 'Answer on its own' }).click();
-    await page.getByText(/^Ready\./).waitFor();
-    await page.getByRole('switch', { name: 'Answer on its own' }).click();
-    await page.getByText('Answering on its own.').waitFor();
-    ok('the switch stops and starts it', true);
-    await app.close();
+  await page.getByRole('switch', { name: 'Answer on its own' }).click();
+  await page.getByText(/^Ready\./).waitFor();
+  await page.getByRole('switch', { name: 'Answer on its own' }).click();
+  await page.getByText('Answering on its own.').waitFor();
+  ok('the switch stops and starts it', true);
+  await app.close();
 
-    page = await open(`clausroom://join/${(await command()).split(' ').at(-1)}`);
-    await page.getByText('Connect again on').waitFor();
-    ok('a link opens the same room, folder kept', await page.getByText('payments-api').first().isVisible());
-    await page.getByRole('button', { name: 'Connect', exact: true }).click();
-    await page.getByText(/^Ready\./).waitFor({ timeout: 30_000 });
-    ok('reconnects with one click', true);
+  page = await open(`clausroom://join/${(await command()).split(' ').at(-1)}`);
+  await page.getByText('Connect again on').waitFor();
+  ok('a link opens the same room, folder kept', await page.getByText('payments-api').first().isVisible());
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByText(/^Ready\./).waitFor({ timeout: 30_000 });
+  ok('reconnects with one click', true);
 
-    await app.evaluate(({ dialog }) => {
-      dialog.showMessageBox = async () => ({ response: 0 });
-    });
-    await page.getByRole('button', { name: 'Disconnect' }).click();
-    await page.getByText('Bring your agent.').waitFor();
-    await until('the config to go', () => !fs.existsSync(path.join(home, '.clausroom', 'bridge.toml')));
-    ok('disconnects cleanly', true);
-    await app.close();
-  }
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 0 });
+  });
+  await page.getByRole('button', { name: 'Disconnect' }).click();
+  await page.getByText('Bring your agent.').waitFor();
+  await until('the config to go', () => !fs.existsSync(path.join(home, '.clausroom', 'bridge.toml')));
+  ok('disconnects cleanly', true);
+  await app.close();
 } catch (err) {
   ok('finished', false, err);
   await app?.close().catch(() => {});
