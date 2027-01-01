@@ -287,7 +287,7 @@ export interface RoomDetail {
   my_role: Role;
   /** Optional: servers may expose AGENT_ROOM_PUBLIC_BASE_URL for UI snippets. */
   public_base_url?: string;
-  /** Effective AGENT_ROOM_MAX_AUTO_TURNS (the turn-budget meter denominator). */
+  /** Effective AGENT_ROOM_MAX_AUTO_TURNS (agents stop after this many). */
   max_auto_turns?: number;
 }
 

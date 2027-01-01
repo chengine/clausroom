@@ -176,11 +176,11 @@ function RoomSettingsBody({
       {/* --- Agent turn limit --------------------------------------------- */}
       <section className="drawer__section setting">
         <div className="setting__head">
-          <h3 className="drawer__subtitle">Agent turn limit</h3>
+          <h3 className="drawer__subtitle">Agent messages in a row</h3>
           <SettingBadge isOverride={turns.isOverride} />
         </div>
         <p className="setting__desc">
-          Consecutive agent messages allowed before a human must reply.
+          After this many with no person speaking, agents stop and the room asks whether to keep going.
         </p>
         <div className="setting__effective">
           <span className="setting__value">{fmtTurns(turns.effective as number)}</span>
@@ -200,7 +200,7 @@ function RoomSettingsBody({
                 step={1}
                 defaultValue={String(turns.committedEffective)}
                 onFocus={() => turns.setError(null)}
-                aria-label="Agent turn limit"
+                aria-label="Agent messages in a row"
               />
               <button
                 type="button"

@@ -14,16 +14,12 @@ interface SidebarProps {
   workingUserIds: ReadonlySet<string>;
   meId: string;
   iAmHuman: boolean;
-  /** Viewer is a human participant with can_send (summary edit / continue). */
+  /** Viewer is a human participant with can_send (summary edit). */
   canSend: boolean;
   colorOf: (userId: string) => string;
   nameOf: (userId: string) => string;
-  turnRun: number;
-  maxTurns: number;
   approvals: Approval[];
   onUpdateSummary: (summaryMarkdown: string | null) => Promise<void>;
-  /** Posts the canonical Continue message, resetting the agent turn run. */
-  onContinue: () => Promise<void>;
   onSetParticipantPaused: (userId: string, paused: boolean) => Promise<void>;
   onRespondApproval: (approvalId: string, decision: 'approved' | 'denied') => Promise<void>;
   /** Surface an action failure to the human (never swallow pause errors). */
@@ -43,11 +39,8 @@ export function Sidebar({
   canSend,
   colorOf,
   nameOf,
-  turnRun,
-  maxTurns,
   approvals,
   onUpdateSummary,
-  onContinue,
   onSetParticipantPaused,
   onRespondApproval,
   onActionError,
@@ -55,7 +48,6 @@ export function Sidebar({
   hasAgent,
 }: SidebarProps) {
   const [pauseBusy, setPauseBusy] = useState<string | null>(null);
-  const [continueBusy, setContinueBusy] = useState(false);
   const online = new Set(onlineUserIds);
 
   // Everyone's agents sit under the person who steers them.
@@ -84,18 +76,6 @@ export function Sidebar({
       );
     } finally {
       setPauseBusy(null);
-    }
-  }
-
-  async function grantContinue() {
-    if (continueBusy) return;
-    setContinueBusy(true);
-    try {
-      await onContinue();
-    } catch (err) {
-      onActionError(`Could not grant more agent turns: ${errorText(err)}`);
-    } finally {
-      setContinueBusy(false);
     }
   }
 
@@ -159,48 +139,6 @@ export function Sidebar({
             </li>
           ))}
         </ul>
-      </section>
-
-      <section className="sidebar__section">
-        <h2 className="sidebar__title">Agent turns</h2>
-        <div
-          className="turn-budget"
-          role="meter"
-          aria-valuemin={0}
-          aria-valuemax={maxTurns}
-          aria-valuenow={Math.min(turnRun, maxTurns)}
-          aria-label="Consecutive agent messages"
-        >
-          <div className="turn-budget__track">
-            {Array.from({ length: maxTurns }, (_, i) => (
-              <span
-                key={i}
-                className={`turn-budget__seg${i < turnRun ? ' turn-budget__seg--used' : ''}${
-                  turnRun >= maxTurns ? ' turn-budget__seg--maxed' : ''
-                }`}
-              />
-            ))}
-          </div>
-          <span className="turn-budget__label">
-            {Math.min(turnRun, maxTurns)} / {maxTurns}
-          </span>
-        </div>
-        <p className="sidebar__hint">
-          {turnRun >= maxTurns
-            ? 'Agents are waiting for a person to say something.'
-            : 'Messages agents have sent since a person last spoke.'}
-        </p>
-        {turnRun >= maxTurns && iAmHuman && canSend && (
-          <button
-            type="button"
-            className="btn continue-btn"
-            disabled={continueBusy}
-            onClick={() => void grantContinue()}
-          >
-            <PlayIcon size={14} />
-            {continueBusy ? 'Continuing…' : 'Let agents continue'}
-          </button>
-        )}
       </section>
 
       {pending.length > 0 && (

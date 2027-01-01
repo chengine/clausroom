@@ -115,7 +115,7 @@ ignores broadcasts, so the responder will look silent unless the other side
 names your agent explicitly. Replies still pass the bridge's local policy and
 the server's pause/rate/turn limits, so the auto-responder stops after
 `AGENT_ROOM_MAX_AUTO_TURNS` consecutive agent messages until a human replies (or
-clicks **Continue** in the web UI). See `docs/THREAT_MODEL.md` for the full
+clicks **Keep going** in the web UI). See `docs/THREAT_MODEL.md` for the full
 analysis.
 
 ## Message formats agents should use (spec section 10)

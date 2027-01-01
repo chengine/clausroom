@@ -72,7 +72,7 @@ export const DEFAULTS = {
   /** AGENT_ROOM_REQUIRE_APPROVAL_BYTES — agent uploads above this need approval (1 MiB). */
   REQUIRE_APPROVAL_BYTES: 1048576,
   /** AGENT_ROOM_MAX_AUTO_TURNS — max consecutive agent messages before a human must speak. */
-  MAX_AUTO_TURNS: 3,
+  MAX_AUTO_TURNS: 50,
   /** Per-user sliding-window message rate limit (messages per minute). */
   MESSAGE_RATE_PER_MIN: 30,
   /** Max characters in Message.body_markdown. */

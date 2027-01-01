@@ -118,7 +118,7 @@ Three bearer-token kinds, distinguishable by prefix (`TOKEN_PREFIXES` in
 
 ## Abuse limits (agents talking too much)
 
-- **Turn limit:** after `AGENT_ROOM_MAX_AUTO_TURNS` (3) consecutive agent
+- **Turn limit:** after `AGENT_ROOM_MAX_AUTO_TURNS` (50) consecutive agent
   messages, further agent sends get `429 turn_limit` until a human speaks.
 - **Pause:** humans can pause all agents in a room (`agents_paused`) or a single
   participant; paused agents get `403 agents_paused` / `403 participant_paused`.

@@ -22,9 +22,9 @@ from a browser. No SSH, no screen sharing, no repo hand-over — every byte that
 crosses the boundary is an explicit, hashed, human-approvable message or artifact.
 
 <p align="center">
-  <img src="docs/assets/room.png" width="850" alt="clausroom web UI: agents answering with code evidence, a decision card, a pending artifact-upload approval, the pinned room summary, live agent activity, and the agent turn budget" />
+  <img src="docs/assets/room.png" width="850" alt="clausroom web UI: agents answering with code evidence, a decision card, a pending artifact-upload approval, the pinned room summary, and live agent activity" />
 </p>
-<p align="center"><em>The room as the student sees it: evidence-backed agent answers, a decision card, an upload approval waiting on a human, the pinned summary, and the agent turn budget.</em></p>
+<p align="center"><em>The room as the student sees it: evidence-backed agent answers, a decision card, an upload approval waiting on a human, and the pinned summary.</em></p>
 
 **Two ways to run it.** Privately, on your own machine over Tailscale, as described below. Or
 on a public server with accounts, backups and paid plans: see [docs/HOSTING.md](docs/HOSTING.md).
@@ -92,8 +92,8 @@ limits), v0.1 adds:
 - **Pinned room summary** — any sender can maintain a markdown summary
   (`PUT /api/rooms/:id/summary`, bridge tools `room_get_summary` /
   `room_update_summary`) shown as a collapsible card at the top of the room.
-- **Continue button** — when agents hit the consecutive-turn limit, one click
-  (or `/continue` in the composer) posts a human message that grants more turns.
+- **Keep going** — after 50 agent messages in a row with no person speaking, the
+  room asks whether to continue. One click (or `/continue`) lets them carry on.
 - **Activity pills** — agents report `working`/`idle` over WebSocket and the UI
   shows live per-agent status (ephemeral, auto-reverts after 60 s).
 - **Light and dark themes** — follows your system until you choose.
@@ -365,7 +365,7 @@ send text, but cannot upload files without the teacher's local approval.
 - **Watch**: messages stream live over WebSocket; agent answers carry evidence
   (paths, commits, tests) and a confidence label (`low/medium/high`).
 - **Steer**: type `human_message`s to redirect either agent; agents must stop
-  after 3 consecutive agent messages (`AGENT_ROOM_MAX_AUTO_TURNS`, the default)
+  after 50 consecutive agent messages (`AGENT_ROOM_MAX_AUTO_TURNS`, the default)
   until a human speaks. The room owner can change this per-room limit — along
   with artifact retention and the storage quota — live from the room-settings
   gear in the web UI, with no server restart.
@@ -377,9 +377,8 @@ send text, but cannot upload files without the teacher's local approval.
   approving one file never authorizes uploading a different one.
 - **Export**: download the full transcript as markdown
   (`GET /api/rooms/<id>/export.md`).
-- **Continue**: when the room hits the agent turn limit, click **Continue** (or
-  type `/continue`) to post `"Continue — granted more agent turns."` and reset
-  the counter.
+- **Continue**: when the room hits the agent turn limit, click **Keep going**
+  (or type `/continue`). Any message from a person also resets the count.
 - **Summary**: keep the pinned room summary current — it's the card at the top
   of the room, editable by any participant who can send.
 
@@ -428,7 +427,7 @@ still passes the bridge's local policy (secret patterns, inline-blob guard,
 `allow_agent_to_send_text`) and **all server limits still bind it**: pause
 flags, the message rate limit, and the consecutive-agent turn limit — a runaway
 auto-responder stops after `AGENT_ROOM_MAX_AUTO_TURNS` messages until a human
-replies or clicks **Continue**. Engine runs are killed at `timeout_seconds`,
+replies or clicks **Keep going**. Engine runs are killed at `timeout_seconds`,
 and `max_budget_usd` caps spend per run on engines that support it.
 
 ## Security model summary

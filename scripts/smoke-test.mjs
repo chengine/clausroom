@@ -492,6 +492,7 @@ async function main() {
           AGENT_ROOM_HOST: '127.0.0.1',
           AGENT_ROOM_PORT: '0',
           AGENT_ROOM_DB: path.join(tmpRoot, 'clausroom.sqlite'),
+          AGENT_ROOM_MAX_AUTO_TURNS: '3', // the shipped default (50) would make these steps slow
           AGENT_ROOM_ARTIFACT_DIR: artifactDir,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -1570,7 +1571,7 @@ async function main() {
             token: student.token,
             json: {
               message_type: 'human_message',
-              body_markdown: 'Continue — granted more agent turns.',
+              body_markdown: 'Keep going.',
             },
           }),
           201,

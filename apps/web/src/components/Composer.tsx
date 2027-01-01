@@ -39,7 +39,7 @@ export function Composer({ participants, meId, colorOf, canSend, onSend }: Compo
     const trimmed = body.trim();
     if (!trimmed || sending || !canSend) return;
     // '/continue' composer command: post the canonical room-wide turn-grant
-    // message instead (same message the sidebar Continue button sends).
+    // message instead (same message the Keep going button sends).
     const isContinue = trimmed.toLowerCase() === '/continue';
     setSending(true);
     setError(null);

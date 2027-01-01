@@ -870,6 +870,17 @@ select.input {
   flex: 1;
 }
 
+.keep-going {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 8px var(--s3);
+  font-size: 15px;
+}
+
 .room-body {
   flex: 1;
   min-height: 0;
@@ -1565,42 +1576,6 @@ select.input {
 
 .participant .btn--sm {
   padding: 0 10px;
-}
-
-.turn-budget {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.turn-budget__track {
-  flex: 1;
-  display: flex;
-  gap: 4px;
-}
-
-.turn-budget__seg {
-  flex: 1;
-  height: 12px;
-  background: color-mix(in srgb, var(--text) 12%, transparent);
-}
-
-.turn-budget__seg--used {
-  background: var(--coral);
-}
-
-.turn-budget__label {
-  font-family: var(--pixel);
-  font-size: 11px;
-}
-
-.continue-btn {
-  background: var(--coral);
-  color: var(--on-coral);
-}
-
-.continue-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--coral) 86%, white);
 }
 
 .summary-card__head,

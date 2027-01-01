@@ -80,7 +80,7 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
         participants,
         my_role: participant.role,
         // Top-level max_auto_turns is the room's EFFECTIVE turn limit (identical
-        // to room.effective_settings.max_auto_turns), kept for the sidebar meter.
+        // to room.effective_settings.max_auto_turns), kept for older clients.
         max_auto_turns: effectiveRoomSettings(room, config).max_auto_turns,
         ...(config.publicBaseUrl ? { public_base_url: config.publicBaseUrl } : {}),
       });

@@ -21,11 +21,11 @@ import * as api from './api.js';
 import { RoomSocket, type ConnectionState } from './ws.js';
 
 /**
- * Body of the human message posted by the Continue button and the /continue
+ * Body of the human message posted by the Keep going button and the /continue
  * composer command (docs/API-CONTRACT.md §4 "Turn-continue"): any human
  * message breaks the consecutive-agent run, this is just the canonical one.
  */
-export const CONTINUE_MESSAGE_BODY = 'Continue — granted more agent turns.';
+export const CONTINUE_MESSAGE_BODY = 'Keep going.';
 
 /** Messages per page of history. */
 const PAGE = 200;

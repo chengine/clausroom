@@ -50,6 +50,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
   /** Narrow screens show either the conversation or the sidebar. */
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pauseBusy, setPauseBusy] = useState(false);
+  const [continueBusy, setContinueBusy] = useState(false);
   const [exporting, setExporting] = useState(false);
   // Failures of header/sidebar/timeline actions (pause toggles, export,
   // artifact downloads) surface here instead of being silently swallowed.
@@ -107,7 +108,11 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     return merged;
   }, [state.messages, state.approvals, state.hasOlder]);
 
-  const turnRun = useMemo(() => agentTurnRun(state.messages), [state.messages]);
+  const maxTurns =
+    state.room?.effective_settings?.max_auto_turns ?? state.maxAutoTurns ?? DEFAULTS.MAX_AUTO_TURNS;
+  const atTurnLimit =
+    useMemo(() => agentTurnRun(state.messages), [state.messages]) >= maxTurns &&
+    !state.room?.agents_paused;
   const myParticipant = state.participants.find((p) => p.user_id === me.id);
   const canSend = myParticipant?.can_send ?? false;
   const iAmOwner = state.myRole === 'owner';
@@ -154,6 +159,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
   // --- auto-scroll pinned to bottom, with a "new messages" pill when away ---
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
+  const lastTopRef = useRef(0);
   const prevCountRef = useRef(0);
   /** Set while a page of earlier messages is on its way. */
   const olderRef = useRef<{ height: number; firstId: string | undefined } | null>(null);
@@ -174,10 +180,15 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     const el = scrollRef.current;
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
-    pinnedRef.current = nearBottom;
-    setPinned(nearBottom);
+    // Only scrolling up lets go of the bottom: while a smooth scroll is catching
+    // up with a burst of messages, it is briefly far from it too.
+    if (nearBottom || el.scrollTop < lastTopRef.current) {
+      pinnedRef.current = nearBottom;
+      setPinned(nearBottom);
+    }
+    lastTopRef.current = el.scrollTop;
     if (nearBottom) setUnseen(0);
-    if (el.scrollTop < 400 && !nearBottom && state.hasOlder && olderRef.current === null) {
+    if (el.scrollTop < 400 && !pinnedRef.current && state.hasOlder && olderRef.current === null) {
       olderRef.current = { height: el.scrollHeight, firstId: items[0]?.id };
       actions.loadOlder().catch((err: unknown) => {
         olderRef.current = null;
@@ -209,6 +220,18 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items.length]);
+
+  async function letAgentsContinue() {
+    setContinueBusy(true);
+    setActionError(null);
+    try {
+      await actions.sendMessage(CONTINUE_MESSAGE_BODY, []);
+    } catch (err) {
+      setActionError(`Could not let the agents continue: ${errorText(err)}`);
+    } finally {
+      setContinueBusy(false);
+    }
+  }
 
   async function toggleAllAgents() {
     if (pauseBusy || !state.room) return;
@@ -406,6 +429,26 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
             </button>
           )}
 
+          {atTurnLimit && (
+            <div className="keep-going" role="status">
+              <span>
+                {iAmHuman && canSend
+                  ? 'The agents have been talking for a while. Keep going?'
+                  : 'The agents have been talking for a while. They are waiting for a person to reply.'}
+              </span>
+              {iAmHuman && canSend && (
+                <button
+                  type="button"
+                  className="btn btn--primary btn--sm"
+                  disabled={continueBusy}
+                  onClick={() => void letAgentsContinue()}
+                >
+                  <PlayIcon size={13} /> Keep going
+                </button>
+              )}
+            </div>
+          )}
+
           <Composer
             participants={state.participants}
             meId={me.id}
@@ -431,15 +474,8 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
               <ConnectAgentPanel hasAgent={!!myAgent} onProvision={actions.provisionMyAgent} />
             ) : null
           }
-          turnRun={turnRun}
-          maxTurns={
-            state.room?.effective_settings?.max_auto_turns ??
-            state.maxAutoTurns ??
-            DEFAULTS.MAX_AUTO_TURNS
-          }
           approvals={state.approvals}
           onUpdateSummary={actions.updateSummary}
-          onContinue={() => actions.sendMessage(CONTINUE_MESSAGE_BODY, [])}
           onSetParticipantPaused={actions.setParticipantPaused}
           onRespondApproval={actions.respondApproval}
           onActionError={setActionError}
