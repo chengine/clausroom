@@ -55,7 +55,22 @@ export function authRoutes(store: Store, config: ServerConfig): Router {
       const rooms = store.listRoomsForUser(auth.user.id);
       res.status(200).json({
         user: toUser(auth.user),
-        rooms: rooms.map(({ room, role }) => ({ room: toRoom(room, config), my_role: role })),
+        rooms: rooms.map(({ room, role }) => {
+          const last = store.listMessagesBefore(room.id, null, 1)[0];
+          return {
+            room: toRoom(room, config),
+            my_role: role,
+            last_message: last
+              ? {
+                  sender_name: last.sender_display_name,
+                  text: last.body_markdown.slice(0, 200),
+                  created_at: last.created_at,
+                }
+              : null,
+            unread: store.unseenMessages(room.id, auth.user.id).length,
+            waiting: store.countWaitingFor(room.id, auth.user.id),
+          };
+        }),
       });
     }),
   );

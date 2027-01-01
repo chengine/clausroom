@@ -4,6 +4,7 @@
  * Close codes (docs/API-CONTRACT.md §8): 4001 bad/missing/expired token,
  * 4003 not a participant / bridge token for a different room, 4004 unknown room.
  * Client -> server frames: {"type":"ping"} (answered with pong) and
+ * {"type":"seen"} (a person has the room in front of them) and
  * {"type":"status","state":"working"|"idle"} (agent activity report — honored
  * only for agent-kind users, silently ignored otherwise). Everything else gets
  * an error frame. All mutations happen over REST.
@@ -46,6 +47,8 @@ export class WsHub {
    */
   private readonly activity = new Map<string, NodeJS.Timeout>();
   private heartbeat: NodeJS.Timeout | null = null;
+  /** Called when a room has something new that people may be told about. */
+  onNews: (roomId: string) => void = () => undefined;
 
   constructor(
     private readonly store: Store,
@@ -69,11 +72,27 @@ export class WsHub {
 
   /** Send a frame to every open socket in the room. */
   broadcast(roomId: string, frame: WsServerFrame): void {
+    this.send(roomId, frame, () => true);
+  }
+
+  /** Send a frame to some people's sockets in the room. */
+  sendTo(roomId: string, userIds: readonly string[], frame: WsServerFrame): void {
+    this.send(roomId, frame, (c) => userIds.includes(c.userId));
+  }
+
+  /** Tell the room how many of an agent's messages its owner has yet to check. */
+  broadcastChecking(roomId: string, agentId: string): void {
+    const count = this.store.listDrafts(roomId).filter((d) => d.agent_id === agentId).length;
+    this.broadcast(roomId, { type: 'checking', agent_user_id: agentId, count });
+  }
+
+  private send(roomId: string, frame: WsServerFrame, match: (conn: Conn) => boolean): void {
+    if (['message_created', 'draft_created', 'approval_created'].includes(frame.type)) this.onNews(roomId);
     const conns = this.rooms.get(roomId);
     if (!conns || conns.size === 0) return;
     const payload = JSON.stringify(frame);
     for (const conn of conns) {
-      if (conn.ws.readyState === WebSocket.OPEN) conn.ws.send(payload);
+      if (match(conn) && conn.ws.readyState === WebSocket.OPEN) conn.ws.send(payload);
     }
   }
 
@@ -199,12 +218,15 @@ export class WsHub {
     const participants = this.store
       .listParticipants(roomId)
       .map(({ participant, user }) => toParticipant(participant, user));
+    const checking: Record<string, number> = {};
+    for (const d of this.store.listDrafts(roomId)) checking[d.agent_id] = (checking[d.agent_id] ?? 0) + 1;
     const hello: WsServerFrame = {
       type: 'hello',
       room: toRoom(room, this.config),
       participants,
       presence: this.presence(roomId),
       latest_message_id: this.store.latestMessageId(roomId),
+      checking,
     };
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(hello));
 
@@ -248,7 +270,7 @@ export class WsHub {
     if (!frame.success) {
       this.sendError(
         conn.ws,
-        'Unsupported client frame; only {"type":"ping"} and {"type":"status"} are accepted.',
+        'Unsupported client frame; only {"type":"ping"}, {"type":"status"} and {"type":"seen"} are accepted.',
       );
       return;
     }
@@ -257,6 +279,10 @@ export class WsHub {
         const pong: WsServerFrame = { type: 'pong' };
         conn.ws.send(JSON.stringify(pong));
       }
+      return;
+    }
+    if (frame.data.type === 'seen') {
+      if (conn.userKind === 'human') this.store.markSeen(conn.roomId, conn.userId);
       return;
     }
     // status frame: honored only for agent-kind users; silently ignored

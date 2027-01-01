@@ -18,14 +18,14 @@ type View = { name: 'login' } | { name: 'join' } | { name: 'rooms' } | { name: '
 function isJoinRequest(): boolean {
   if (window.location.pathname === '/join') return true;
   const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-  return ['i', 's', 'r', 'e'].some((key) => params.has(key));
+  return ['i', 's', 'r', 'm', 'e'].some((key) => params.has(key));
 }
 
 /** Drop /join (and any leftover fragment) from the address bar after routing. */
 function clearJoinUrl(): void {
   if (window.location.pathname === '/join' || window.location.hash) {
     try {
-      window.history.replaceState(null, '', '/');
+      window.history.replaceState(null, '', '/app');
     } catch {
       // history unavailable: harmless, the URL just stays as-is.
     }
@@ -34,11 +34,20 @@ function clearJoinUrl(): void {
 
 const startsAtJoin = isJoinRequest();
 
+/** The room named in /app?room=…, as notification emails and the desktop app link to it. */
+function linkedRoom(): View | null {
+  const roomId = new URLSearchParams(window.location.search).get('room');
+  if (!roomId) return null;
+  window.history.replaceState(null, '', window.location.pathname);
+  return { name: 'room', roomId };
+}
+const startRoom = linkedRoom();
+
 export function App() {
   const [token, setToken] = useState<string | null>(() => getSessionToken());
   const [me, setMe] = useState<User | null>(null);
   const [view, setView] = useState<View>(() =>
-    startsAtJoin ? { name: 'join' } : getSessionToken() ? { name: 'rooms' } : { name: 'login' },
+    startsAtJoin ? { name: 'join' } : getSessionToken() ? (startRoom ?? { name: 'rooms' }) : { name: 'login' },
   );
   const [bootError, setBootError] = useState<string | null>(null);
   const [bootAttempt, setBootAttempt] = useState(0);
@@ -121,7 +130,7 @@ export function App() {
           setMe(user);
           setBootError(null);
           setLoginNotice(null);
-          setView({ name: 'rooms' });
+          setView(startRoom ?? { name: 'rooms' });
         }}
       />
     );
@@ -174,6 +183,7 @@ export function App() {
     <RoomsHome
       token={token}
       me={me}
+      onRenamed={setMe}
       onEnterRoom={(room: Room) => setView({ name: 'room', roomId: room.id })}
       onLogout={logout}
       onUnauthorized={handleUnauthorized}

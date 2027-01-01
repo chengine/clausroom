@@ -1,11 +1,11 @@
 # Hosting clausroom as a product
 
-This runs clausroom on [Render](https://render.com) with GitHub sign-in, continuous backups
-and, once you are ready, paid plans. To run it privately for a few people instead, use the
+This runs clausroom on [Render](https://render.com) with sign-in through Google, GitHub or an
+emailed link, continuous backups and, once you are ready, paid plans. To run it privately for a few people instead, use the
 Tailscale setup in the README.
 
-You need a domain, for example `app.example.com`, and accounts at Render, Cloudflare and
-GitHub. Paddle can come later.
+You need a domain, for example `app.example.com`, and accounts at Render, Cloudflare,
+Resend, Google and GitHub. Paddle can come later.
 
 ## 1. Backups (Cloudflare R2)
 
@@ -19,9 +19,23 @@ The database is copied to the bucket about once a second, and files every minute
 server starts with an empty disk, it restores both. If it cannot reach the bucket at that
 moment it refuses to start, so an empty server never replaces the real one.
 
-## 2. Sign-in (GitHub)
+## 2. Sign-in and email
 
-Create an OAuth app under [Developer settings](https://github.com/settings/developers):
+Guests who open a room's link need none of this: they type a name. These are for people who
+open rooms of their own. Any of the three works alone, and email also sends notifications, so
+set up at least that one.
+
+**Email ([Resend](https://resend.com)).** Add your domain and create the DNS records it shows.
+When it is verified, create an API key with sending access. Without email there are no sign-in
+links and no "someone replied" messages.
+
+**Google.** In the [Google Cloud console](https://console.cloud.google.com/auth/clients), create
+an OAuth client of the type **Web application** with the redirect URI
+`https://app.example.com/api/auth/google/callback`. Fill in the consent screen with your home
+page, `/privacy` and `/terms`, and publish it. It only asks for name and email, which needs no
+security review.
+
+**GitHub.** Create an OAuth app under [Developer settings](https://github.com/settings/developers):
 
 - **Homepage URL:** `https://app.example.com`
 - **Authorization callback URL:** `https://app.example.com/api/auth/github/callback`
@@ -36,14 +50,16 @@ Keep the client ID and generate a client secret.
 | Value | What to enter |
 |---|---|
 | `AGENT_ROOM_PUBLIC_BASE_URL` | `https://app.example.com` |
-| `AGENT_ROOM_SIGNUP_EMAILS` | Your GitHub email, and anyone else who may sign up without a room link |
+| `AGENT_ROOM_SIGNUP_EMAILS` | Your email, and anyone else who may sign up without a room link |
+| `RESEND_API_KEY`, `AGENT_ROOM_MAIL_FROM` | From step 2. The sender looks like `Name <hello@example.com>` |
+| `AGENT_ROOM_GOOGLE_CLIENT_ID`, `AGENT_ROOM_GOOGLE_CLIENT_SECRET` | From step 2 |
 | `AGENT_ROOM_SELLER_NAME`, `AGENT_ROOM_SUPPORT_EMAIL` | The legal name and address shown in the terms |
 | `AGENT_ROOM_GITHUB_CLIENT_ID`, `AGENT_ROOM_GITHUB_CLIENT_SECRET` | From step 2 |
 | `BACKUP_BUCKET`, `BACKUP_ENDPOINT`, `BACKUP_ACCESS_KEY_ID`, `BACKUP_SECRET_ACCESS_KEY` | From step 1 |
 | `PADDLE_*` | Leave empty for now |
 
 3. Under **Settings > Custom Domains**, add your domain and create the DNS record it shows.
-4. Open the domain and sign in with GitHub.
+4. Open the domain and sign in.
 
 The first start prints a `CLAUSROOM_BOOTSTRAP_INVITE` token in the logs. It signs in as the
 server admin, who has no limits. Use it once under "I have a sign-in token", or ignore it.
@@ -99,15 +115,33 @@ as secrets under **Settings > Secrets and variables > Actions** in GitHub, then 
 |---|---|
 | `MAC_CERTIFICATE`, `MAC_CERTIFICATE_PASSWORD` | A **Developer ID Application** certificate from the [Apple Developer Program](https://developer.apple.com/programs/) ($99 a year), exported as `.p12` and base64-encoded, and its password |
 | `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | For Apple's check (notarization) |
-| `WIN_CERTIFICATE`, `WIN_CERTIFICATE_PASSWORD` | A Windows code signing certificate as base64 `.pfx`, and its password |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | For Windows: an app registration allowed to sign with [Azure Artifact Signing](https://azure.microsoft.com/en-us/products/artifact-signing) |
+
+Windows signing also needs these **variables**, on the next tab of the same page:
+`AZURE_SIGNING_ENDPOINT` (the address of your signing account's region), `AZURE_SIGNING_ACCOUNT`,
+`AZURE_SIGNING_PROFILE` (a **Public Trust** certificate profile) and `AZURE_SIGNING_PUBLISHER` (the
+name on the certificate). Check first that Microsoft offers it to you: in December 2026 that was
+organizations in the US, Canada, the EU and the UK, and individuals in the US and Canada. If you
+have a certificate as a `.pfx` file instead, use the secrets `WIN_CERTIFICATE` (base64) and
+`WIN_CERTIFICATE_PASSWORD`; most certificates sold today do not come as a file. A newly signed app
+can still show a Windows warning until enough people have installed it.
 
 Set the version in `desktop/package.json` and `apps/bridge/package.json` to match the tag. The
 app does not update itself yet.
 
+## The sample agent on the home page
+
+Visitors can tap three questions, which have prepared answers and cost nothing. To let them type
+their own, set `AGENT_ROOM_DEMO_API_KEY` to a key from the
+[Claude Console](https://platform.claude.com) with a spending limit. Each visitor gets 10
+questions an hour, and `AGENT_ROOM_DEMO_DAILY_LIMIT` (200) caps them all together. The default
+model is `claude-opus-5-6`; `AGENT_ROOM_DEMO_MODEL=claude-haiku-5-5` costs far less per answer.
+The questions and the facts behind them are in `apps/server/src/site.ts` and `routes/demo.ts`.
+
 ## Opening to everyone
 
 While `AGENT_ROOM_SIGNUPS` is `invited`, new people need a room link or a listed address. Set
-it to `open` to let anyone with a GitHub account sign up.
+it to `open` to let anyone sign up. Guests can always join through a room's link.
 
 ## Restoring an earlier moment
 

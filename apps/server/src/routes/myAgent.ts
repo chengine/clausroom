@@ -107,6 +107,7 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
           kind: 'agent',
           is_admin: 0,
           owner_user_id: auth.user.id,
+          is_guest: 0,
           created_at: now,
         };
         participantRow = {
@@ -116,6 +117,7 @@ export function myAgentRoutes(store: Store, hub: WsHub, config: ServerConfig): R
           can_send: 1,
           can_upload: 1,
           paused: 0,
+          check_first: room.check_first,
         };
         store.transaction(() => {
           store.insertUser(agentUser);

@@ -1,17 +1,22 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULTS, type Approval, type Message, type User } from '@clausroom/protocol';
-import { errorText } from '../api.js';
+import { DEFAULTS, type Message, type User } from '@clausroom/protocol';
+import { authConfig, errorText } from '../api.js';
 import { buildColorMap, colorFor } from '../colors.js';
+import { preview } from '../format.js';
 import { effectiveOrigin } from '../storage.js';
+import { useAttention, type News } from '../useAttention.js';
 import { CONTINUE_MESSAGE_BODY, agentTurnRun, useRoomState } from '../useRoomState.js';
 import type { ConnectionState } from '../ws.js';
-import { ApprovalCard, effectiveStatus } from './ApprovalCard.js';
+import { ApprovalCard, effectiveStatus, requestText } from './ApprovalCard.js';
 import { Composer } from './Composer.js';
 import { ConnectAgentPanel } from './ConnectAgentPanel.js';
-import { MessageCard } from './MessageCard.js';
+import { DraftCard } from './DraftCard.js';
+import { MessageCard, isSuggestions } from './MessageCard.js';
+import { NotificationSettings } from './NotificationSettings.js';
 import { OwnerDrawer } from './OwnerDrawer.js';
 import { RoomSettings, RoomSettingsButton } from './RoomSettings.js';
 import { Sidebar } from './Sidebar.js';
+import { EmailLinkForm } from './SignInOptions.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import {
   ArrowDownIcon,
@@ -21,6 +26,7 @@ import {
   PeopleIcon,
   PlayIcon,
   PlusIcon,
+  XIcon,
 } from './icons.js';
 
 interface RoomViewProps {
@@ -31,9 +37,8 @@ interface RoomViewProps {
   onUnauthorized: (err?: unknown) => void;
 }
 
-type TimelineItem =
-  | { kind: 'message'; id: string; created_at: string; message: Message }
-  | { kind: 'approval'; id: string; created_at: string; approval: Approval };
+/** To tap when nobody has said anything yet and the agent did not introduce itself. */
+const FIRST_QUESTIONS = ['What can you help me with?', 'What is done so far?', 'What is still left to do?'];
 
 const CONN_LABEL: Record<ConnectionState, string> = {
   connecting: 'connecting',
@@ -44,7 +49,7 @@ const CONN_LABEL: Record<ConnectionState, string> = {
 };
 
 export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomViewProps) {
-  const { state, actions } = useRoomState(token, roomId, onUnauthorized);
+  const { state, actions, markSeen } = useRoomState(token, roomId, onUnauthorized);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Narrow screens show either the conversation or the sidebar. */
@@ -84,29 +89,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     [state.messages],
   );
 
-  const items = useMemo<TimelineItem[]>(() => {
-    // Approvals from before the loaded history wait until it is scrolled to.
-    const from = state.hasOlder ? (state.messages[0]?.created_at ?? '') : '';
-    const merged: TimelineItem[] = [
-      ...state.messages.map<TimelineItem>((m) => ({
-        kind: 'message',
-        id: m.id,
-        created_at: m.created_at,
-        message: m,
-      })),
-      ...state.approvals.filter((a) => a.created_at >= from).map<TimelineItem>((a) => ({
-        kind: 'approval',
-        id: a.id,
-        created_at: a.created_at,
-        approval: a,
-      })),
-    ];
-    merged.sort((a, b) => {
-      if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    });
-    return merged;
-  }, [state.messages, state.approvals, state.hasOlder]);
+  const items = state.messages;
 
   const maxTurns =
     state.room?.effective_settings?.max_auto_turns ?? state.maxAutoTurns ?? DEFAULTS.MAX_AUTO_TURNS;
@@ -123,7 +106,68 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
   const myAgent = state.participants.find(
     (p) => p.user.kind === 'agent' && p.user.owner_user_id === me.id,
   );
-  const pendingApprovals = state.approvals.filter((a) => effectiveStatus(a) === 'pending').length;
+  const agents = state.participants.filter((p) => p.user.kind === 'agent');
+  const pending = state.approvals.filter((a) => effectiveStatus(a) === 'pending');
+  const forMe = pending.filter((a) => a.reviewer_user_id === me.id);
+
+  /** What the room is waiting for, for those who cannot do anything about it. */
+  const waiting = [
+    ...agents
+      .filter((p) => (state.checking[p.user_id] ?? 0) > 0 && p.user.owner_user_id !== me.id)
+      .map((p) => `${nameOf(p.user.owner_user_id ?? '')} is checking an answer from ${p.user.display_name}.`),
+    ...pending
+      .filter((a) => a.reviewer_user_id !== me.id)
+      .map(
+        (a) =>
+          `${nameOf(a.requested_by)} asked ${nameOf(a.reviewer_user_id)} to let it ${requestText(a).replace('your', 'their')}.`,
+      ),
+  ];
+  const lastSpoken = state.messages.findLast((m) => m.message_type !== 'system_event');
+  const allAsleep = agents.length > 0 && !agents.some((p) => state.onlineUserIds.includes(p.user_id));
+  if (allAsleep && lastSpoken?.sender.kind === 'human' && waiting.length + state.drafts.length === 0) {
+    waiting.push(
+      agents.length === 1
+        ? `${agents[0]?.user.display_name} is asleep. It answers when it wakes up.`
+        : 'The agents are asleep. They answer when they wake up.',
+    );
+  }
+
+  const newestDraft = state.drafts.at(-1);
+  const newestRequest = forMe.at(-1);
+  const newestMessage = state.messages.findLast(
+    (m) => m.message_type !== 'system_event' && !myCampIds.has(m.sender.id),
+  );
+  const newsSource = [newestDraft, newestRequest, newestMessage]
+    .filter((n) => n !== undefined)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at))
+    .at(-1);
+  const news = useMemo<News | null>(() => {
+    if (!newsSource) return null;
+    if (newsSource === newestMessage) {
+      return {
+        id: newsSource.id,
+        title: newestMessage.sender.display_name,
+        text: preview(newestMessage.body_markdown, 160),
+      };
+    }
+    return { id: newsSource.id, title: state.room?.name ?? 'clausroom', text: 'Something is waiting for your OK.' };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newsSource?.id]);
+  useAttention({
+    ready: !state.loading && state.conn === 'online',
+    roomName: state.room?.name ?? 'clausroom',
+    newest: news,
+    markSeen,
+  });
+
+  /** A guest who has asked something may want to hear about the answer. */
+  const [emailOffered, setEmailOffered] = useState(false);
+  const [emailDismissed, setEmailDismissed] = useState(false);
+  useEffect(() => {
+    if (me.guest) void authConfig().then((c) => setEmailOffered(c.email), () => undefined);
+  }, [me.guest]);
+  const offerEmail =
+    emailOffered && !emailDismissed && state.messages.some((m) => m.sender.id === me.id);
   const serverUrl = state.publicBaseUrl ?? effectiveOrigin();
 
   const workingSet = useMemo(() => new Set(state.workingUserIds), [state.workingUserIds]);
@@ -138,7 +182,7 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     for (const m of state.messages) {
       if (m.sender.kind === 'human') {
         for (const card of openCards) {
-          if (!map.has(card.id) && card.choices?.includes(m.body_markdown)) {
+          if (!map.has(card.id) && card.choices && !isSuggestions(card.choices) && card.choices.includes(m.body_markdown)) {
             map.set(card.id, m.body_markdown);
           }
         }
@@ -148,11 +192,11 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     return map;
   }, [state.messages]);
 
-  async function chooseOption(message: Message, choice: string) {
+  async function chooseOption(message: Message | null, choice: string) {
     try {
-      await actions.sendMessage(choice, [], message.id);
+      await actions.sendMessage(choice, [], message?.id);
     } catch (err) {
-      setActionError(`Could not send your choice: ${errorText(err)}`);
+      setActionError(`Could not send that: ${errorText(err)}`);
     }
   }
 
@@ -220,6 +264,17 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items.length]);
+
+  // What shows below the conversation takes room from it: keep the last message in view.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [state.loadError]);
 
   async function letAgentsContinue() {
     setContinueBusy(true);
@@ -323,11 +378,10 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
             className="btn btn--ghost btn--sm sidebar-toggle"
             aria-expanded={sidebarOpen}
             aria-controls="room-sidebar"
-            aria-label="People and approvals"
+            aria-label="People and settings"
             onClick={() => setSidebarOpen((open) => !open)}
           >
             <PeopleIcon size={16} />
-            {pendingApprovals > 0 && <span className="count-badge">{pendingApprovals}</span>}
           </button>
         </div>
       </header>
@@ -373,46 +427,65 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
             )}
             {!state.loading && items.length === 0 && (
               <div className="empty-state">
-                <p className="empty-state__title">The room is quiet</p>
-                <p>Say something below, or ask one of the agents a question.</p>
+                {agents.length > 0 ? (
+                  <>
+                    <p className="empty-state__title">What would you like to know?</p>
+                    <p>Tap a question, or write your own below.</p>
+                    <div className="choice-row choice-row--center">
+                      {FIRST_QUESTIONS.map((question) => (
+                        <button
+                          key={question}
+                          type="button"
+                          className="choice-pill"
+                          disabled={!canSend}
+                          onClick={() => void chooseOption(null, question)}
+                        >
+                          {question}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : iAmOwner ? (
+                  <>
+                    <p className="empty-state__title">Two steps and you’re ready</p>
+                    <p>Add your agent, so that it can answer. Then invite someone to ask.</p>
+                    <button type="button" className="btn sidebar-toggle" onClick={() => setSidebarOpen(true)}>
+                      Add my agent
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="empty-state__title">You’re early</p>
+                    <p>No agent is here yet. Write your question below and it will be waiting for them.</p>
+                  </>
+                )}
               </div>
             )}
             {state.hasOlder && <p className="timeline__older">Loading earlier messages…</p>}
-            {items.map((item) =>
-              item.kind === 'message' ? (
-                <MessageCard
-                  key={`m-${item.id}`}
-                  message={item.message}
-                  color={colorOf(item.message.sender.id)}
-                  mine={myCampIds.has(item.message.sender.id)}
-                  nameOf={nameOf}
-                  messageById={(id) => messagesById.get(id)}
-                  artifactById={(id) => state.artifacts[id]}
-                  answeredChoice={answeredChoices.get(item.message.id) ?? null}
-                  canChoose={iAmHuman && canSend}
-                  onChoose={(choice) => chooseOption(item.message, choice)}
-                  senderWorking={
-                    item.message.sender.kind === 'agent' && workingSet.has(item.message.sender.id)
-                  }
-                  onDownloadArtifact={(artifact) =>
-                    void actions
-                      .downloadArtifact(artifact)
-                      .catch((err: unknown) =>
-                        setActionError(`Download of ${artifact.filename} failed: ${errorText(err)}`),
-                      )
-                  }
-                />
-              ) : (
-                <div className="timeline__approval" key={`a-${item.id}`}>
-                  <ApprovalCard
-                    approval={item.approval}
-                    meId={me.id}
-                    nameOf={nameOf}
-                    onRespond={actions.respondApproval}
-                  />
-                </div>
-              ),
-            )}
+            {items.map((message) => (
+              <MessageCard
+                key={message.id}
+                message={message}
+                color={colorOf(message.sender.id)}
+                mine={myCampIds.has(message.sender.id)}
+                nameOf={nameOf}
+                messageById={(id) => messagesById.get(id)}
+                artifactById={(id) => state.artifacts[id]}
+                answeredChoice={answeredChoices.get(message.id) ?? null}
+                canChoose={iAmHuman && canSend}
+                onChoose={(choice) => chooseOption(message, choice)}
+                senderWorking={
+                  message.sender.kind === 'agent' && workingSet.has(message.sender.id)
+                }
+                onDownloadArtifact={(artifact) =>
+                  void actions
+                    .downloadArtifact(artifact)
+                    .catch((err: unknown) =>
+                      setActionError(`Download of ${artifact.filename} failed: ${errorText(err)}`),
+                    )
+                }
+              />
+            ))}
           </div>
 
           {!pinned && unseen > 0 && (
@@ -427,6 +500,55 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
               <ArrowDownIcon size={13} />
               {unseen} new {unseen === 1 ? 'message' : 'messages'}
             </button>
+          )}
+
+          {(state.drafts.length > 0 || forMe.length > 0) && (
+            <div className="needs-you" role="region" aria-label="Needs you">
+              {state.drafts.map((draft) => (
+                <DraftCard
+                  key={draft.id}
+                  draft={draft}
+                  agentName={nameOf(draft.agent_user_id)}
+                  replyTo={draft.reply_to_message_id ? messagesById.get(draft.reply_to_message_id) : undefined}
+                  onRespond={actions.respondDraft}
+                />
+              ))}
+              {forMe.map((approval) => (
+                <ApprovalCard
+                  key={approval.id}
+                  approval={approval}
+                  agentName={nameOf(approval.requested_by)}
+                  onRespond={actions.respondApproval}
+                />
+              ))}
+            </div>
+          )}
+
+          {waiting.length > 0 && (
+            <div className="waiting-for" role="status">
+              {waiting.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </div>
+          )}
+
+          {offerEmail && (
+            <div className="offer-email">
+              <EmailLinkForm
+                label="Want an email when someone answers?"
+                button="Email me"
+                token={token}
+                sent="Open the link in the email and we will tell you about new answers."
+              />
+              <button
+                type="button"
+                className="btn btn--ghost btn--icon"
+                aria-label="No thanks"
+                onClick={() => setEmailDismissed(true)}
+              >
+                <XIcon size={16} />
+              </button>
+            </div>
           )}
 
           {atTurnLimit && (
@@ -465,19 +587,20 @@ export function RoomView({ token, roomId, me, onBack, onUnauthorized }: RoomView
           workingUserIds={workingSet}
           meId={me.id}
           iAmHuman={iAmHuman}
+          iAmOwner={iAmOwner}
           canSend={canSend}
           colorOf={colorOf}
           nameOf={nameOf}
           hasAgent={!!myAgent}
           agentPanel={
             iAmHumanParticipant ? (
-              <ConnectAgentPanel hasAgent={!!myAgent} onProvision={actions.provisionMyAgent} />
+              <ConnectAgentPanel hasAgent={!!myAgent} quiet={!iAmOwner} onProvision={actions.provisionMyAgent} />
             ) : null
           }
-          approvals={state.approvals}
           onUpdateSummary={actions.updateSummary}
           onSetParticipantPaused={actions.setParticipantPaused}
-          onRespondApproval={actions.respondApproval}
+          onSetCheckFirst={actions.setCheckFirst}
+          notifications={<NotificationSettings token={token} roomId={roomId} />}
           onActionError={setActionError}
         />
       </div>

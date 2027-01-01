@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { TOKEN_PREFIXES, type User } from '@clausroom/protocol';
 import * as api from '../api.js';
 import { getSessionToken, setSessionToken } from '../storage.js';
 import type { RoomMembership } from '../api.js';
-import { GithubButton } from './GithubButton.js';
+import { SignInOptions } from './SignInOptions.js';
 import { SignInScreen } from './SignInScreen.js';
 import { Wordmark } from './Wordmark.js';
 
@@ -31,31 +31,23 @@ function landingRoom(rooms: RoomMembership[]): string | null {
  * `#i=<arit_ invite>` (exchanged for a session at POST /api/auth/login) and
  * `#s=<arst_ session>` (stored directly; the first authenticated request
  * validates it). If both keys are present, `s` wins. `#r=<arrl_ room link>` joins
- * the signed-in account to a room, asking it to sign in first when needed; `#e=`
- * reports a failed GitHub sign-in.
+ * a room: at once when signed in, else with a name or by signing in. `#m=<token>`
+ * comes from a sign-in email and waits for a button press, because mail scanners
+ * open links too. `#e=` reports a failed sign-in.
  */
 const SIGN_IN_ERRORS: Record<string, string> = {
-  cancelled: 'You cancelled the GitHub sign-in.',
+  cancelled: 'You cancelled the sign-in.',
   not_invited:
     'Clausroom is invite-only for now. Ask someone in a room to send you its link, then open that link to sign up.',
 };
 
 export function JoinView({ onJoined, onFallback }: JoinViewProps) {
   const [error, setError] = useState<string | null>(null);
-  /** A room link waiting for its reader to sign in. */
-  const [pendingLink, setPendingLink] = useState<string | null>(null);
-  const [leaving, setLeaving] = useState(false);
+  /** A room link whose reader has no account here yet. */
+  const [invitation, setInvitation] = useState<{ link: string; preview: api.InvitePreview } | null>(null);
+  /** The token of an emailed sign-in link. */
+  const [mailToken, setMailToken] = useState<string | null>(null);
 
-  async function signInForLink(link: string) {
-    setLeaving(true);
-    try {
-      await api.startGithubSignIn(link);
-    } catch (err) {
-      setLeaving(false);
-      setPendingLink(null);
-      setError(api.errorText(err));
-    }
-  }
   // StrictMode invokes effects twice in dev; without this guard a single-use
   // invite would be spent on the first run and rejected on the second.
   const startedRef = useRef(false);
@@ -78,11 +70,17 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
     const session = params.get('s')?.trim() ?? '';
     const link = params.get('r')?.trim() ?? '';
     const failure = params.get('e');
+    const mail = params.get('m');
 
     void (async () => {
       try {
         if (failure) {
-          setError(SIGN_IN_ERRORS[failure] ?? 'GitHub sign-in did not work. Please try again.');
+          setError(SIGN_IN_ERRORS[failure] ?? 'Signing in did not work. Please try again.');
+          return;
+        }
+
+        if (mail) {
+          setMailToken(mail);
           return;
         }
 
@@ -141,8 +139,7 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
               setSessionToken(null);
             }
           }
-          if ((await api.authConfig()).github) setPendingLink(link);
-          else setError('Sign in first, then open this link again.');
+          setInvitation({ link, preview: await api.previewInvite(link) });
           return;
         }
 
@@ -174,16 +171,9 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (pendingLink) {
-    return (
-      <SignInScreen
-        title="You’re invited."
-        footnote="Everyone in the room will see your name and what you and your agent post."
-      >
-        <p className="login-card__tag">Sign in to join the room, then bring your own agent.</p>
-        <GithubButton busy={leaving} onClick={() => void signInForLink(pendingLink)} />
-      </SignInScreen>
-    );
+  if (invitation) return <Invitation {...invitation} onJoined={onJoined} />;
+  if (mailToken && !error) {
+    return <FinishEmailSignIn token={mailToken} onJoined={onJoined} onError={setError} />;
   }
 
   if (!error) {
@@ -203,6 +193,116 @@ export function JoinView({ onJoined, onFallback }: JoinViewProps) {
       </div>
       <button type="button" className="btn btn--primary btn--lg" onClick={onFallback}>
         Go to the sign-in screen
+      </button>
+    </SignInScreen>
+  );
+}
+
+/** What someone without an account sees when they open a room's link. */
+function Invitation({
+  link,
+  preview,
+  onJoined,
+}: {
+  link: string;
+  preview: api.InvitePreview;
+  onJoined: JoinViewProps['onJoined'];
+}) {
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [config, setConfig] = useState<api.AuthConfig | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  useEffect(() => {
+    void api.authConfig().then(setConfig, () => undefined);
+  }, []);
+
+  async function join(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !name.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { session_token, user, room } = await api.joinAsGuest(link, name.trim());
+      setSessionToken(session_token);
+      onJoined(session_token, user, room.id);
+    } catch (err) {
+      setError(api.errorText(err));
+      setBusy(false);
+    }
+  }
+
+  const agent = preview.agentNames.length === 1 ? preview.agentNames[0] : null;
+  const accounts = config && (config.google || config.github || config.email);
+  return (
+    <SignInScreen
+      title={`${preview.ownerName ?? 'Someone'} invited you to ${preview.roomName}`}
+      footnote="Everyone in the room can read what you write there."
+    >
+      <p className="login-card__tag">
+        Ask a question{agent ? ` and ${agent} answers` : ''}. No setup needed.
+      </p>
+      {signingIn && config ? (
+        <SignInOptions config={config} roomInvite={link} />
+      ) : (
+        <form className="login-form" onSubmit={(e) => void join(e)}>
+          <label className="field">
+            <span className="field__label">Your name</span>
+            <input
+              className="input"
+              type="text"
+              autoComplete="name"
+              maxLength={60}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              autoFocus
+            />
+          </label>
+          {error && <div className="form-error" role="alert">{error}</div>}
+          <button className="btn btn--primary btn--lg" type="submit" disabled={busy || !name.trim()}>
+            {busy ? 'Joining…' : 'Join the room'}
+          </button>
+        </form>
+      )}
+      {accounts && (
+        <button type="button" className="link-btn" onClick={() => setSigningIn(!signingIn)}>
+          {signingIn ? 'Join with just a name' : 'I have an account'}
+        </button>
+      )}
+    </SignInScreen>
+  );
+}
+
+function FinishEmailSignIn({
+  token,
+  onJoined,
+  onError,
+}: {
+  token: string;
+  onJoined: JoinViewProps['onJoined'];
+  onError: (message: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+
+  async function finish() {
+    setBusy(true);
+    try {
+      const { session_token, user, room_invite } = await api.finishEmailSignIn(token);
+      setSessionToken(session_token);
+      const joined = room_invite ? await api.acceptRoomInvite(session_token, room_invite) : null;
+      const { rooms } = await api.me(session_token);
+      onJoined(session_token, user, joined?.id ?? (rooms.length === 1 ? landingRoom(rooms) : null));
+    } catch (err) {
+      onError(api.errorText(err));
+    }
+  }
+
+  return (
+    <SignInScreen title="You’re almost in.">
+      <p className="login-card__tag">One press and you are signed in.</p>
+      <button type="button" className="btn btn--primary btn--lg" disabled={busy} onClick={() => void finish()}>
+        {busy ? 'Signing you in…' : 'Open clausroom'}
       </button>
     </SignInScreen>
   );

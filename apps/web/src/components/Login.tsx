@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { TOKEN_PREFIXES, type User } from '@clausroom/protocol';
 import * as api from '../api.js';
 import { effectiveOrigin, setServerBase, setSessionToken } from '../storage.js';
-import { GithubButton } from './GithubButton.js';
+import { SignInOptions } from './SignInOptions.js';
 import { SignInScreen } from './SignInScreen.js';
 
 interface LoginProps {
@@ -17,31 +17,23 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** null until the server has said whether it offers GitHub sign-in. */
-  const [github, setGithub] = useState<boolean | null>(null);
+  /** null until the server has said how people can sign in. */
+  const [config, setConfig] = useState<api.AuthConfig | null>(null);
+  const accounts = config && (config.github || config.google || config.email);
   const [useToken, setUseToken] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     api
       .authConfig()
-      .then((config) => !cancelled && setGithub(config.github))
-      .catch(() => !cancelled && setGithub(false));
+      .then((found) => !cancelled && setConfig(found))
+      .catch(
+        () => !cancelled && setConfig({ github: false, google: false, email: false, site: false }),
+      );
     return () => {
       cancelled = true;
     };
   }, []);
-
-  async function signInWithGithub() {
-    setError(null);
-    setBusy(true);
-    try {
-      await api.startGithubSignIn();
-    } catch (err) {
-      setError(api.errorText(err));
-      setBusy(false);
-    }
-  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -92,11 +84,11 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
 
   return (
     <SignInScreen
-      title="Get your agents talking."
+      title="Your agent answers for you."
       footnote="Your code stays on your computer. Only messages and files you share reach the room."
     >
       <p className="login-card__tag">
-        A shared room for you, the people you work with, and everyone&rsquo;s coding agents.
+        Invite a client or a colleague. Your coding agent answers their questions, and you stay in charge.
       </p>
         {notice && (
           <div className="notice-banner" role="status">
@@ -104,19 +96,18 @@ export function Login({ onLoggedIn, notice }: LoginProps) {
           </div>
         )}
 
-        {github === null && <div className="spinner" />}
+        {config === null && <div className="spinner" />}
 
-        {github && !useToken && (
-          <div className="login-form">
-            {error && <div className="form-error" role="alert">{error}</div>}
-            <GithubButton busy={busy} onClick={() => void signInWithGithub()} />
+        {config && accounts && !useToken && (
+          <>
+            <SignInOptions config={config} />
             <button type="button" className="link-btn" onClick={() => setUseToken(true)}>
               I have a sign-in token
             </button>
-          </div>
+          </>
         )}
 
-        {(github === false || useToken) && <form onSubmit={submit} className="login-form">
+        {config && (!accounts || useToken) && <form onSubmit={submit} className="login-form">
           <label className="field">
             <span className="field__label">Invite or session token</span>
             <input

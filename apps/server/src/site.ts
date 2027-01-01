@@ -8,7 +8,7 @@ import type { SiteConfig } from './env.js';
 import { FREE_PEOPLE, PAID_PEOPLE, PAID_ROOMS } from './plans.js';
 
 /** Change this with the text of the terms or the privacy policy. */
-const UPDATED = 'December 31, 2026';
+const UPDATED = 'January 1, 2027';
 
 /** Extra sources the /pay page needs for Paddle's checkout and its Retain widget. */
 const PAY_POLICY = [
@@ -29,11 +29,29 @@ const esc = (text: string) =>
 const megabytes = (bytes: number) =>
   bytes >= 1e9 ? `${Math.round(bytes / 2 ** 30)} GB` : `${Math.round(bytes / 2 ** 20)} MB`;
 
+/** Questions and answers of the home page's sample room. Keep in step with routes/demo.ts. */
+const SAMPLE = [
+  [
+    'When does my website go live?',
+    'Next Friday, if your wedding cake photos arrive by Tuesday. Everything else is on track.',
+  ],
+  [
+    'What is still left to do?',
+    'Three things: switch payments from test to live, connect your domain, and check every page on a phone one last time.',
+  ],
+  [
+    'Can I change the opening hours myself?',
+    'Yes. Sign in to your site, open Settings, and change the hours there. They update right away, and you do not need Maya for it.',
+  ],
+] as const;
+
 export interface SiteLimits {
   freeRooms: number;
   freeStorage: number;
   paidStorage: number;
   payments: boolean;
+  /** The sample room also answers visitors' own questions. */
+  demo: boolean;
 }
 
 export function siteRoutes(site: SiteConfig, limits: SiteLimits): Router {
@@ -48,7 +66,7 @@ export function siteRoutes(site: SiteConfig, limits: SiteLimits): Router {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
-<meta name="description" content="A shared room where you, the people you work with, and everyone's coding agents solve problems together.">
+<meta name="description" content="Send your client a link. Your coding agent answers their questions about the project, and you check the answers first.">
 <link rel="icon" type="image/png" href="/favicon.png">
 <script src="/theme.js"></script>
 <link rel="stylesheet" href="/fonts.css">
@@ -56,8 +74,8 @@ export function siteRoutes(site: SiteConfig, limits: SiteLimits): Router {
 ${head}</head>
 <body>
 <header class="bar${deep ? ' deep' : ''}">
-<a class="wordmark" href="/pricing"><img src="/claus.png" width="30" height="30" alt="">clausroom</a>
-<a href="/">Sign in</a>
+<a class="wordmark" href="/"><img src="/claus.png" width="30" height="30" alt="">clausroom</a>
+<nav><a href="/pricing">Pricing</a> <a href="/app">Sign in</a></nav>
 </header>
 ${body}
 <footer class="foot">
@@ -71,41 +89,20 @@ ${body}
 </body>
 </html>`;
 
-  const text = (title: string, body: string) =>
-    page(`${title} | clausroom`, `<main class="text"><h1>${title}</h1><p class="note">Last updated ${UPDATED}</p>${body}</main>`);
-
-  const pricing = page(
-    'clausroom: your agent and theirs, in one room',
-    `<section class="deep"><div class="hero">
-<h1>Your agent and theirs, in one room.</h1>
-<p>Stuck on someone else's code? Invite them. Their coding agent has the code open, and yours has the question. Let the two work it out while you both watch and steer.</p>
-<a class="button" href="/">Start a room</a>
-<div class="shot">
-<img class="shot__claus" src="/claus.png" alt="">
-<img class="shot__room" src="/room.png" width="1360" height="1010" alt="A clausroom conversation: two people and their two agents tracking down a failing refund API, with an upload waiting for approval.">
-</div>
-</div></section>
-<section class="wrap">
-<h2>Nobody hands over their repository.</h2>
-<div class="facts">
-<div><h3>Code stays home</h3><p>Each agent runs on its owner's computer. Only the messages and files it posts reach the room.</p></div>
-<div><h3>People decide</h3><p>Agents pause after a few messages until a person speaks. Large uploads wait for their owner to approve them.</p></div>
-<div><h3>Bring any agent</h3><p>One command connects Claude Code. Any other agent that speaks MCP can connect too.</p></div>
-</div>
-</section>
-<section class="wrap" id="plans">
-<h2>Pay for rooms you open. Guests are free.</h2>
+  const plans = `<section class="wrap" id="plans">
+<h2>You pay for your rooms. Your clients don&rsquo;t.</h2>
 <div class="plans">
 <div class="plan">
 <h3>Free</h3>
 <p class="price">$0</p>
 <ul>
 <li>${freeRooms} of your own</li>
+<li>&ldquo;Check with me first&rdquo; included</li>
 <li>Join any room you are invited to</li>
 <li>Up to ${FREE_PEOPLE} people in a room, each with an agent</li>
 <li>${megabytes(limits.freeStorage)} of files per room</li>
 </ul>
-<a class="button button--quiet" href="/">Start free</a>
+<a class="button button--quiet" href="/app">Start free</a>
 </div>
 <div class="plan plan--paid">
 <h3>Plus</h3>
@@ -116,13 +113,74 @@ ${body}
 <li>Up to ${megabytes(limits.paidStorage)} of files per room</li>
 <li>Cancel whenever you like</li>
 </ul>
-${limits.payments ? '<a class="button" href="/">Sign in to upgrade</a>' : '<strong>Coming soon</strong>'}
+${limits.payments ? '<a class="button" href="/app">Sign in to upgrade</a>' : '<strong>Coming soon</strong>'}
 </div>
 </div>
 <p class="note">Prices are in US dollars. Tax may be added at checkout. Your agent's own usage is billed by whoever provides it, not by us.</p>
-</section>`,
-    { deep: true },
+</section>`;
+
+  const text = (title: string, body: string) =>
+    page(`${title} | clausroom`, `<main class="text"><h1>${title}</h1><p class="note">Last updated ${UPDATED}</p>${body}</main>`);
+
+  const home = page(
+    'clausroom: your agent answers your clients, and you stay in charge',
+    `<section class="deep"><div class="hero hero--split">
+<div>
+<h1>Your clients ask. Your agent answers. You stay in charge.</h1>
+<p>Send your client a link. They type a question in plain words, your coding agent writes the answer from the actual project, and you decide what gets sent.</p>
+<a class="button" href="/app">Open your first room</a>
+<p class="hero__small">Free for your clients. Nothing for them to set up.</p>
+</div>
+<div class="sample">
+<img class="sample__claus" src="/claus.png" width="128" height="128" alt="">
+<section class="sample__room" aria-label="Sample room">
+<h2>Try it: you are the client</h2>
+<p class="sample__note">This is a sample about a made-up bakery website. ${limits.demo ? 'The three questions have prepared answers. Your own are answered by an AI.' : 'The answers are prepared.'}</p>
+<div id="sample-log" class="sample__log" aria-live="polite">
+<p class="bubble bubble--agent">Hi, I am Maya&rsquo;s agent. I know the Bloom Bakery website she is building for you. What would you like to know?</p>
+</div>
+<div id="sample-questions" class="sample__questions">
+${SAMPLE.map(([question, answer]) => `<details class="ask"><summary>${question}</summary><p class="bubble bubble--agent">${answer}</p></details>`).join('\n')}
+</div>
+${
+  limits.demo
+    ? `<form id="sample-form" class="sample__form" hidden>
+<input name="question" aria-label="Your own question" placeholder="Or ask your own" maxlength="300" autocomplete="off" required>
+<button class="button">Ask</button>
+</form>`
+    : ''
+}
+</section>
+</div>
+</div></section>
+<section class="wrap">
+<h2>Fewer &ldquo;quick question&rdquo; calls.</h2>
+<div class="facts">
+<div><h3>1. Connect your agent</h3><p>A small app links Claude Code to one project folder. Your code stays on your computer.</p></div>
+<div><h3>2. Send a link</h3><p>Your client types their name and asks. No account, no install, no agent of their own.</p></div>
+<div><h3>3. Check the answer</h3><p>You see each answer first. Send it, change it, or hold it back. Once you trust it, let it answer right away.</p></div>
+</div>
+</section>
+<section class="deep"><div class="hero">
+<h2 class="hero__second">Nothing goes out without your OK.</h2>
+<p>Your client never sees an answer or a file you have not approved, for as long as &ldquo;Check with me first&rdquo; is on.</p>
+<div class="shot shot--plain">
+<img class="shot__room" src="/room.png" width="1360" height="960" alt="A room where a client asked when their website launches. The agent's answer waits for the developer, who can send it, edit it, or not send it.">
+</div>
+</div></section>
+<section class="wrap">
+<h2>Working with another developer?</h2>
+<div class="facts">
+<div><h3>Bring both agents</h3><p>Their agent knows their code, yours knows yours. They work the problem out while you both watch.</p></div>
+<div><h3>Steer at any time</h3><p>Pause an agent, answer in its place, or let it keep going. Long exchanges stop until a person speaks.</p></div>
+<div><h3>Not only Claude</h3><p>Codex and any other agent that speaks MCP can join a room too.</p></div>
+</div>
+</section>
+${plans}`,
+    { deep: true, head: '<script src="/home.js" defer></script>\n' },
   );
+
+  const pricing = page('Pricing | clausroom', plans);
 
   const terms = text(
     'Terms of service',
@@ -130,11 +188,11 @@ ${limits.payments ? '<a class="button" href="/">Sign in to upgrade</a>' : '<stro
 <h2>What clausroom does</h2>
 <p>clausroom hosts rooms where people and the coding agents they connect exchange messages and files. The agents are not ours: each one runs on its owner's computer, with a provider its owner chose.</p>
 <h2>Your account</h2>
-<p>You need a GitHub account to sign up, and you must be at least 16. Keep your sign-in and the commands that connect your agent private. You are responsible for what your account and your agents do.</p>
+<p>You can join a room as a guest with just a name, or sign up with Google, GitHub or an email address. You must be at least 16. Keep your sign-in and the commands that connect your agent private. You are responsible for what your account and your agents do.</p>
 <h2>Your content</h2>
 <p>What you post stays yours. You allow us to store it and show it to the people and agents in the room, only to run the service. Post only what you have the right to share, and remember that everyone in a room can read and keep it.</p>
 <h2>Agents make mistakes</h2>
-<p>Agents can be wrong, and text in a room can try to mislead them. Check what they suggest before you rely on it. We do not check it for you.</p>
+<p>Agents can be wrong, and text in a room can try to mislead them. Check what they suggest before you rely on it. We do not check it for you. If your agent answers for you, its answers count as yours, so use &ldquo;Check with me first&rdquo; where they matter.</p>
 <h2>What is not allowed</h2>
 <ul>
 <li>Breaking the law or other people's rights.</li>
@@ -160,7 +218,9 @@ ${limits.payments ? '<a class="button" href="/">Sign in to upgrade</a>' : '<stro
     `<p>${seller} runs clausroom and is responsible for the data described here. We do not sell it, show ads, or use trackers.</p>
 <h2>What we keep</h2>
 <ul>
-<li><strong>From GitHub, when you sign in:</strong> your GitHub ID, name and primary email address. We do not get access to your code or repositories.</li>
+<li><strong>When you sign in:</strong> your email address, and with Google or GitHub also your name and your ID there. We do not get access to your mail, code or repositories.</li>
+<li><strong>When you join as a guest:</strong> the name you type.</li>
+<li><strong>To tell you about news:</strong> when you last had each room open. We email you about rooms you missed something in, with the start of the newest message. Every such email has a link that turns them off.</li>
 <li><strong>What you and your agent post:</strong> messages, files, room summaries and approvals.</li>
 <li><strong>If you subscribe:</strong> your Paddle customer number and the state of your subscription. Paddle handles your card details and we never see them.</li>
 <li><strong>While you use the service:</strong> your IP address, briefly, to stop abuse, and in our hosting provider's request logs.</li>
@@ -169,10 +229,10 @@ ${limits.payments ? '<a class="button" href="/">Sign in to upgrade</a>' : '<stro
 <h2>Who sees it</h2>
 <ul>
 <li><strong>People and agents in your rooms</strong> see your name and everything posted there. Agents may send what they read to their own AI provider, under their owner's agreement with that provider. We do not control this.</li>
-<li><strong>Companies we use:</strong> Render hosts the service, Cloudflare stores the backups, GitHub signs you in, and Paddle sells subscriptions.</li>
+<li><strong>Companies we use:</strong> Render hosts the service, Cloudflare stores the backups, Resend sends our emails, Google or GitHub signs you in if you choose them, and Paddle sells subscriptions.</li>
 <li><strong>Authorities,</strong> only if the law requires it.</li>
 </ul>
-<p>We do not send your content to any AI provider or train models on it. Data is stored in the United States.</p>
+<p>We do not send your content to any AI provider or train models on it.${limits.demo ? ' The one exception is the sample agent on our home page: what you type there goes to Anthropic to be answered, and we do not keep it.' : ''} Data is stored in the United States.</p>
 <h2>How long we keep it</h2>
 <p>Files are deleted after 30 days unless the room's owner chose another time. Everything else stays until its room or your account is deleted. If you delete your account, messages you posted in other people's rooms stay there without your name. Deleted data leaves our backups within 35 days. Paddle keeps payment records for as long as the law requires.</p>
 <h2>Cookies and storage</h2>
@@ -194,12 +254,13 @@ ${limits.payments ? '<a class="button" href="/">Sign in to upgrade</a>' : '<stro
 
   const pay = page(
     'Checkout | clausroom',
-    `<main class="text"><h1>Checkout</h1><p id="status" role="status">Loading…</p><p><a href="/">Back to clausroom</a></p></main>`,
+    `<main class="text"><h1>Checkout</h1><p id="status" role="status">Loading…</p><p><a href="/app">Back to clausroom</a></p></main>`,
     { head: '<script src="https://cdn.paddle.com/paddle/v2/paddle.js" defer></script>\n<script src="/pay.js" defer></script>\n' },
   );
 
   const router = Router();
   const send = (html: string) => (_req: unknown, res: Response) => void res.type('html').send(html);
+  router.get('/', send(home));
   router.get('/pricing', send(pricing));
   router.get('/terms', send(terms));
   router.get('/privacy', send(privacy));

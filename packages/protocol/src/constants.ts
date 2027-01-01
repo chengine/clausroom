@@ -95,6 +95,10 @@ export const DEFAULTS = {
   /** Shareable room links stop working after this many days or this many joins. */
   ROOM_INVITE_TTL_DAYS: 7,
   ROOM_INVITE_MAX_USES: 50,
+  /** An emailed sign-in link works once, for this long. */
+  EMAIL_LINK_TTL_MINUTES: 30,
+  /** Messages one agent may have waiting for its owner to check. */
+  MAX_DRAFTS_PER_AGENT: 20,
   /** Failed logins allowed per client IP per minute before 429 rate_limited. */
   FAILED_LOGINS_PER_MIN: 20,
   /** AGENT_ROOM_SESSION_TTL_DAYS — session-token sliding expiry in days (float). */

@@ -29,6 +29,9 @@ export function summaryRoutes(store: Store, hub: WsHub, config: ServerConfig): R
       if (participant.can_send !== 1) {
         throw forbidden('You do not have permission to update the summary in this room.');
       }
+      if (participant.check_first === 1) {
+        throw forbidden('Your human checks what you say here first, so leave the summary to them.');
+      }
       const body = parse(UpdateSummaryRequestSchema, req.body);
 
       // Best-effort secret redaction, same seatbelt as message bodies (§4):

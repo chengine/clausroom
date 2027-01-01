@@ -7,6 +7,8 @@ import { BotIcon, KeyIcon, RefreshIcon, XIcon } from './icons.js';
 interface ConnectAgentPanelProps {
   /** True when the caller already owns an agent in this room (rotate vs. create). */
   hasAgent: boolean;
+  /** For people who came to ask: an offer, not the next step. */
+  quiet: boolean;
   /** Mint/rotate the caller's own agent bridge token (POST /api/rooms/:id/my-agent). */
   onProvision: (agentName?: string) => Promise<MyAgentResponse>;
 }
@@ -18,7 +20,7 @@ interface ConnectAgentPanelProps {
  * ready-to-run `clausroom-bridge join` command, so a guest attaches their agent
  * without anyone relaying a token by hand.
  */
-export function ConnectAgentPanel({ hasAgent, onProvision }: ConnectAgentPanelProps) {
+export function ConnectAgentPanel({ hasAgent, quiet, onProvision }: ConnectAgentPanelProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [modal, setModal] = useState<MyAgentResponse | null>(null);
@@ -42,11 +44,11 @@ export function ConnectAgentPanel({ hasAgent, onProvision }: ConnectAgentPanelPr
       <p className="sidebar__hint">
         {hasAgent
           ? 'Moved to another computer? Connect again there. The old connection stops working.'
-          : "Connect your own coding agent to this room."}
+          : 'Have a coding agent? It can answer here for you.'}
       </p>
       <button
         type="button"
-        className={`btn ${hasAgent ? '' : 'btn--primary'}`}
+        className={`btn ${hasAgent || quiet ? '' : 'btn--primary'}`}
         disabled={busy}
         onClick={() => void connect()}
       >

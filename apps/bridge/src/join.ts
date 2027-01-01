@@ -210,6 +210,8 @@ function buildBridgeToml(p: TomlParams): string {
           '# Used when your agent answers on its own. It can only read and search the folder above.',
           'engine  = "claude"',
           `workdir = ${tomlStr(p.projectDir)}`,
+          '# Says hello once in a new room, with three questions people can tap.',
+          'introduce = true',
           '',
         ]
       : []),

@@ -9,7 +9,7 @@
     if (config.sandbox) window.Paddle.Environment.set('sandbox');
     window.Paddle.Initialize({
       token: config.token,
-      checkout: { settings: { displayMode: 'overlay', successUrl: location.origin + '/?subscribed=1' } },
+      checkout: { settings: { displayMode: 'overlay', successUrl: location.origin + '/app?subscribed=1' } },
     });
     if (new URLSearchParams(location.search).has('_ptxn')) status.textContent = 'Opening the checkout…';
     else status.textContent = 'There is nothing to pay here. Choose Upgrade in the app to subscribe.';

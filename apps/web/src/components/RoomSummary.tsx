@@ -78,8 +78,7 @@ export function RoomSummary({ room, canEdit, nameOf, onSave }: RoomSummaryProps)
             <Markdown source={summary} />
           ) : (
             <p className="sidebar__hint">
-              No summary yet — a pinned recap of where things stand.
-              {canEdit && ' Use Edit to write one.'}
+              Keep what was decided here, so nobody has to scroll back for it.{canEdit && ' Use Edit to write one.'}
             </p>
           )}
           {room.summary_updated_at && (

@@ -139,6 +139,11 @@ const TOOL_NAMES = [
   'room_update_summary',
 ] as const;
 
+/** What a tool answers when check_first is on for this agent (contract §4a). */
+const HELD =
+  'Not posted yet: your human checks your messages in the room first. They can send it, change it or ' +
+  'drop it there. Do not send it again. If they send it, it appears in the room as your message.';
+
 interface BridgeRuntime {
   /**
    * Hot-reloadable local config (Tier 2). Tool bodies read `store.current` PER
@@ -452,6 +457,7 @@ function registerTools(server: McpServer, rt: BridgeRuntime): void {
         if (choices !== undefined) body.choices = choices;
 
         const message = await client.postMessage(body);
+        if (!message) return textResult(HELD);
         return textResult(
           `Message sent: ${message.id} (type ${message.message_type}, to ${
             recipientIds.length === 0 ? 'everyone' : recipientIds.join(', ')
@@ -812,6 +818,7 @@ function registerTools(server: McpServer, rt: BridgeRuntime): void {
           body_markdown: summary,
           reply_to_message_id: message_id,
         });
+        if (!message) return textResult(HELD);
         return textResult(`Resolution posted: ${message.id} (resolution_summary, replying to ${message_id}).`);
       }),
   );

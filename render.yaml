@@ -45,6 +45,14 @@ services:
         sync: false
       - key: AGENT_ROOM_SIGNUP_EMAILS
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: AGENT_ROOM_MAIL_FROM
+        sync: false
+      - key: AGENT_ROOM_GOOGLE_CLIENT_ID
+        sync: false
+      - key: AGENT_ROOM_GOOGLE_CLIENT_SECRET
+        sync: false
       - key: AGENT_ROOM_GITHUB_CLIENT_ID
         sync: false
       - key: AGENT_ROOM_GITHUB_CLIENT_SECRET

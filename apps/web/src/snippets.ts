@@ -9,7 +9,12 @@ export function guestJoinLink(serverUrl: string, inviteToken: string): string {
   return `${serverUrl.replace(/\/+$/, '')}/join#i=${inviteToken}`;
 }
 
-/** A reusable link: whoever opens it signs in as themselves, then joins the room. */
+/** A message to send with a room's link. */
+export function roomInviteText(roomName: string, link: string): string {
+  return `Questions about ${roomName}? Ask them here and my agent answers: ${link}\nNo setup needed, just type your name.`;
+}
+
+/** A reusable link: whoever opens it joins the room, with an account or just a name. */
 export function roomLink(serverUrl: string, roomInvite: string): string {
   return `${serverUrl.replace(/\/+$/, '')}/join#r=${roomInvite}`;
 }

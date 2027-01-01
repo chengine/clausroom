@@ -1,10 +1,11 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import type { AddParticipantRequest, Participant } from '@clausroom/protocol';
 import type { AddParticipantResult, RotateTokenResult } from '../api.js';
-import { authConfig, errorText } from '../api.js';
+import { errorText } from '../api.js';
 import {
   guestJoinLink,
   humanOnboardingText,
+  roomInviteText,
   roomLink,
 } from '../snippets.js';
 import { CopyButton } from './CopyButton.js';
@@ -61,17 +62,8 @@ export function OwnerDrawer({
   const [error, setError] = useState<string | null>(null);
   const [minted, setMinted] = useState<MintedToken | null>(null);
 
-  /** Links need accounts, so they are offered only where people can sign in. */
-  const [accounts, setAccounts] = useState(false);
   const [link, setLink] = useState<{ url: string; expiresAt: string } | null>(null);
   const [linkNote, setLinkNote] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    void authConfig()
-      .then((config) => setAccounts(config.github))
-      .catch(() => undefined);
-  }, [open]);
 
   if (!open) return null;
 
@@ -212,7 +204,7 @@ export function OwnerDrawer({
             className={`segmented__btn${kind === 'human' ? ' segmented__btn--on' : ''}`}
             onClick={() => setKind('human')}
           >
-            <PersonIcon size={13} /> Human
+            <PersonIcon size={13} /> Person
           </button>
           <button
             type="button"
@@ -232,13 +224,13 @@ export function OwnerDrawer({
             value={humanRole}
             onChange={(e) => setHumanRole(e.target.value === 'observer' ? 'observer' : 'human')}
           >
-            <option value="human">human — can chat</option>
-            <option value="observer">observer — read-only</option>
+            <option value="human">can write</option>
+            <option value="observer">can only read</option>
           </select>
         </label>
       ) : (
         <label className="field">
-          <span className="field__label">Steered by (approvals reviewer)</span>
+          <span className="field__label">Belongs to</span>
           <select
             className="input"
             value={ownerUserId || meId}
@@ -255,7 +247,7 @@ export function OwnerDrawer({
       )}
 
       <button className="btn btn--primary" type="submit" disabled={busy || !displayName.trim()}>
-        {busy ? 'Adding…' : `Add ${kind}`}
+        {busy ? 'Adding…' : `Add ${kind === 'human' ? 'person' : kind}`}
       </button>
     </form>
   );
@@ -275,16 +267,21 @@ export function OwnerDrawer({
           </button>
         </header>
 
-        {accounts && (
-          <section className="drawer__section">
+        <section className="drawer__section">
             <h3 className="drawer__subtitle">Invite people</h3>
             <p className="sidebar__hint">
-              Anyone with the link can sign in and join, then connect their own agent.
+              Anyone with the link can type their name and ask a question. They need no account and no
+              agent.
             </p>
             {link && (
               <div className="token-box">
                 <code className="token-box__value">{link.url}</code>
-                <CopyButton text={link.url} label="Copy link" />
+              </div>
+            )}
+            {link && (
+              <div className="drawer__actions">
+                <CopyButton text={roomInviteText(roomName, link.url)} label="Copy with a message" />
+                <CopyButton text={link.url} label="Copy only the link" />
               </div>
             )}
             {link && (
@@ -303,24 +300,16 @@ export function OwnerDrawer({
               </button>
             </div>
           </section>
-        )}
 
         <section className="drawer__section">
-          {accounts ? (
             <details className="modal__more">
-              <summary>Add someone without an account</summary>
+              <summary>Add someone by hand</summary>
               {tokenForm}
             </details>
-          ) : (
-            <>
-              <h3 className="drawer__subtitle">Add participant</h3>
-              {tokenForm}
-            </>
-          )}
         </section>
 
         <section className="drawer__section">
-          <h3 className="drawer__subtitle">Participants</h3>
+          <h3 className="drawer__subtitle">In this room</h3>
           <p className="sidebar__hint">
             A new link or command replaces the old one, which stops working.
           </p>

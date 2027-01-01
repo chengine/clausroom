@@ -35,7 +35,7 @@ export function SignInScreen({
         {footnote && <p className="login-footnote">{footnote}</p>}
         {site && (
           <nav className="login-links">
-            <a href="/pricing">What is clausroom?</a>
+            <a href="/">What is clausroom?</a>
             <a href="/terms">Terms</a>
             <a href="/privacy">Privacy</a>
           </nav>

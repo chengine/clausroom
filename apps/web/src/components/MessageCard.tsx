@@ -1,12 +1,18 @@
 import { useState, type CSSProperties } from 'react';
 import type { Artifact, Message } from '@clausroom/protocol';
-import { fmtTime, humanSize, isArtifactDead, preview, shortSha, typeLabel } from '../format.js';
+import { fmtTime, humanSize, isArtifactDead, preview } from '../format.js';
 import { CheckIcon, DownloadIcon, FileIcon, ReplyIcon, SparkIcon } from './icons.js';
 import { Avatar } from './Avatar.js';
 import { Markdown } from './Markdown.js';
 
-/** Types that say nothing the sender does not already show. */
-const PLAIN_TYPES = new Set(['human_message']);
+/** The few things about a message worth a label, in plain words. */
+const TYPE_LABELS: Partial<Record<Message['message_type'], string>> = {
+  resolution_summary: 'solved',
+};
+const CONFIDENCE_LABELS = { low: 'not sure', medium: 'fairly sure', high: null };
+
+/** Suggested questions stay open after one is tapped; the options of a decision do not. */
+export const isSuggestions = (choices: readonly string[]) => choices.every((c) => c.trim().endsWith('?'));
 
 interface MessageCardProps {
   message: Message;
@@ -89,14 +95,14 @@ export function MessageCard({
       <div className="msg-card__main">
         <header className="msg-card__head">
           <span className="msg-card__sender">{message.sender.display_name}</span>
-          {!PLAIN_TYPES.has(message.message_type) && (
+          {TYPE_LABELS[message.message_type] && (
             <span className={`type-badge type-badge--${message.message_type}`}>
-              {typeLabel(message.message_type)}
+              {TYPE_LABELS[message.message_type]}
             </span>
           )}
-          {message.confidence && (
+          {message.confidence && CONFIDENCE_LABELS[message.confidence] && (
             <span className={`confidence-chip confidence-chip--${message.confidence}`}>
-              {message.confidence} confidence
+              {CONFIDENCE_LABELS[message.confidence]}
             </span>
           )}
           <time className="msg-card__time" dateTime={message.created_at} title={message.created_at}>
@@ -129,7 +135,7 @@ export function MessageCard({
         <Markdown source={message.body_markdown} />
 
         {message.choices && message.choices.length > 0 && (
-          <div className="choice-row" role="group" aria-label="Decision choices">
+          <div className="choice-row" role="group" aria-label={isSuggestions(message.choices) ? 'Questions to ask' : 'Options'}>
             {message.choices.map((choice, i) => {
               const chosen = answeredChoice === choice;
               return (
@@ -157,7 +163,7 @@ export function MessageCard({
                 return (
                   <span key={id} className="artifact-chip artifact-chip--loading">
                     <FileIcon size={14} />
-                    <span className="artifact-chip__name">loading artifact…</span>
+                    <span className="artifact-chip__name">loading file…</span>
                   </span>
                 );
               }
@@ -168,12 +174,12 @@ export function MessageCard({
                   type="button"
                   className={`artifact-chip${dead ? ' artifact-chip--dead' : ''}`}
                   onClick={() => onDownloadArtifact(artifact)}
-                  title={dead ? 'expired or deleted' : `sha256 ${artifact.sha256}`}
+                  title={dead ? 'This file is no longer kept' : `Download ${artifact.filename}`}
                 >
                   <FileIcon size={14} />
                   <span className="artifact-chip__name">{artifact.filename}</span>
                   <span className="artifact-chip__meta">
-                    {humanSize(artifact.size_bytes)} · {dead ? 'expired' : shortSha(artifact.sha256)}
+                    {humanSize(artifact.size_bytes)} {dead && '· no longer kept'}
                   </span>
                   {!dead && <DownloadIcon size={13} className="artifact-chip__dl" />}
                 </button>

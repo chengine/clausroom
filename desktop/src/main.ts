@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from 'electron';
 import { decodeJoinBlob, type BridgeJoinBlob } from '@clausroom/protocol';
 import type { AutoState } from '../../apps/bridge/src/auto.js';
 import { ApiRequestError, RoomClient } from '../../apps/bridge/src/client.js';
@@ -160,6 +160,8 @@ function openLink(text: string): boolean {
 
 const linkIn = (argv: string[]) => argv.find((a) => a.startsWith('clausroom://'));
 
+const openRoom = (room: Room) => shell.openExternal(`${room.serverUrl}/app?room=${room.id}`);
+
 // --- answering on its own ---------------------------------------------------
 
 function start(room: Room, delayMs = 5_000): void {
@@ -180,6 +182,14 @@ function start(room: Room, delayMs = 5_000): void {
   child.on('message', (message) => {
     const { state, detail } = message as { state: AutoState; detail?: string };
     startedAt ||= Date.now();
+    if (state === 'checking' && runner.status !== 'checking') {
+      const note = new Notification({
+        title: room.name,
+        body: `${room.agentName} has an answer for you to check.`,
+      });
+      note.on('click', () => void openRoom(room));
+      note.show();
+    }
     runner.status = state;
     runner.detail = state === 'failed' ? `Claude could not answer (${detail}).` : undefined;
     update();
@@ -318,7 +328,7 @@ const actions: Record<string, (...args: never[]) => unknown> = {
   },
   openRoom: (id: string) => {
     const room = byId(id);
-    if (room) return shell.openExternal(room.serverUrl);
+    if (room) return openRoom(room);
   },
   remove: async (id: string) => {
     const room = byId(id);

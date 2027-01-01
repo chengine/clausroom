@@ -56,6 +56,7 @@ export function participantRoutes(store: Store, hub: WsHub, config: ServerConfig
         kind: body.kind,
         is_admin: 0,
         owner_user_id: ownerUserId,
+        is_guest: 0,
         created_at: now,
       };
       const newParticipant = {
@@ -65,6 +66,7 @@ export function participantRoutes(store: Store, hub: WsHub, config: ServerConfig
         can_send: body.role === 'observer' ? 0 : 1,
         can_upload: 1,
         paused: 0,
+        check_first: body.kind === 'agent' ? room.check_first : 0,
       };
 
       const rawToken = body.kind === 'human' ? newInviteToken() : newBridgeToken();

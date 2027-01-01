@@ -7,12 +7,19 @@ import path from 'node:path';
 import { minimatch } from 'minimatch';
 import { DEFAULTS, REDACTION_PATTERNS, SECRET_NAME_GLOBS } from '@clausroom/protocol';
 import type { Store } from './db.js';
+import { HttpError } from './errors.js';
 
 /** Any run of 2000+ base64-alphabet chars — reject with 422 inline_blob. */
 const INLINE_BLOB_RE = /[A-Za-z0-9+/=]{2000,}/;
 
-export function hasInlineBlob(body: string): boolean {
+function hasInlineBlob(body: string): boolean {
   return INLINE_BLOB_RE.test(body);
+}
+
+/** Refuse file content pasted into a message. */
+export function checkBody(body: string): void {
+  if (!hasInlineBlob(body)) return;
+  throw new HttpError(422, 'inline_blob', 'Do not inline file content; upload an artifact instead.');
 }
 
 /** Compiled once at module load; String.replace resets lastIndex, so reuse is safe. */

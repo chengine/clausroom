@@ -8,6 +8,7 @@ import {
   ApprovalSchema,
   ArtifactSchema,
   BillingSchema,
+  DraftSchema,
   MessageSchema,
   MyAgentResponseSchema,
   ParticipantSchema,
@@ -19,10 +20,12 @@ import {
   type ApprovalStatus,
   type Artifact,
   type Billing,
+  type Draft,
   type Message,
   type MyAgentResponse,
   type Participant,
   type PostMessageRequest,
+  type RespondDraftRequest,
   type Role,
   type Room,
   type RoomSettingsPatchRequest,
@@ -174,8 +177,10 @@ export async function login(inviteToken: string): Promise<LoginResponse> {
 }
 
 export interface AuthConfig {
-  /** True when the server offers GitHub sign-in. */
+  /** Ways to sign in that the server offers. */
   github: boolean;
+  google: boolean;
+  email: boolean;
   /** The server has public pricing and terms pages. */
   site: boolean;
   /** Folder holding the desktop app's installers, when the app is offered. */
@@ -186,6 +191,8 @@ export async function authConfig(): Promise<AuthConfig> {
   const data = asRecord(await request('/api/auth/config'), 'auth config');
   return {
     github: data.github === true,
+    google: data.google === true,
+    email: data.email === true,
     site: data.site === true,
     appDownloads: optionalString(data.app_downloads),
   };
@@ -204,16 +211,135 @@ export async function openBilling(token: string, page: 'checkout' | 'portal'): P
   window.location.assign(String(data.url));
 }
 
-/** Leave for GitHub. The room link, if any, is handed back after sign-in. */
-export async function startGithubSignIn(roomInvite?: string): Promise<void> {
+/** Leave for GitHub or Google. The room link, if any, is handed back after sign-in. */
+export async function startSignIn(provider: 'github' | 'google', roomInvite?: string): Promise<void> {
   const data = asRecord(
-    await request('/api/auth/github/start', {
+    await request(`/api/auth/${provider}/start`, {
       method: 'POST',
       body: roomInvite ? { room_invite: roomInvite } : {},
     }),
     'sign-in',
   );
   window.location.assign(asString(data.url, 'url'));
+}
+
+/** Email a sign-in link. A guest's `token` ties the address to what they have so far. */
+export async function emailSignInLink(
+  email: string,
+  opts: { token?: string | null; roomInvite?: string } = {},
+): Promise<void> {
+  await request('/api/auth/email/start', {
+    method: 'POST',
+    token: opts.token,
+    body: { email, ...(opts.roomInvite ? { room_invite: opts.roomInvite } : {}) },
+  });
+}
+
+export async function finishEmailSignIn(
+  token: string,
+): Promise<LoginResponse & { room_invite?: string }> {
+  const data = asRecord(
+    await request('/api/auth/email/finish', { method: 'POST', body: { token } }),
+    'sign-in',
+  );
+  return {
+    session_token: asString(data.session_token, 'session_token'),
+    user: UserSchema.parse(data.user),
+    room_invite: optionalString(data.room_invite),
+  };
+}
+
+export interface InvitePreview {
+  roomName: string;
+  ownerName?: string;
+  agentNames: string[];
+}
+
+export async function previewInvite(roomInvite: string): Promise<InvitePreview> {
+  const data = asRecord(
+    await request('/api/invites/preview', { method: 'POST', body: { room_invite: roomInvite } }),
+    'invite',
+  );
+  return {
+    roomName: asString(data.room_name, 'room_name'),
+    ownerName: optionalString(data.owner_name),
+    agentNames: Array.isArray(data.agent_names) ? data.agent_names.map(String) : [],
+  };
+}
+
+/** Join a room with its link and a name, without an account. */
+export async function joinAsGuest(
+  roomInvite: string,
+  displayName: string,
+): Promise<LoginResponse & { room: Room }> {
+  const data = asRecord(
+    await request('/api/invites/guest', {
+      method: 'POST',
+      body: { room_invite: roomInvite, display_name: displayName },
+    }),
+    'join room',
+  );
+  return {
+    session_token: asString(data.session_token, 'session_token'),
+    user: UserSchema.parse(data.user),
+    room: RoomSchema.parse(data.room),
+  };
+}
+
+export async function renameMe(token: string, displayName: string): Promise<User> {
+  const data = asRecord(
+    await request('/api/me', { method: 'PATCH', token, body: { display_name: displayName } }),
+    'name',
+  );
+  return UserSchema.parse(data.user);
+}
+
+/** Emails about one room. */
+export interface RoomEmails {
+  available: boolean;
+  address?: string;
+  on: boolean;
+}
+
+export async function getRoomEmails(token: string, roomId: string): Promise<RoomEmails> {
+  const data = asRecord(await request(`/api/rooms/${roomId}/notifications`, { token }), 'emails');
+  return { available: data.available === true, address: optionalString(data.address), on: data.on === true };
+}
+
+export async function setRoomEmails(token: string, roomId: string, on: boolean): Promise<void> {
+  await request(`/api/rooms/${roomId}/notifications`, { method: 'PUT', token, body: { on } });
+}
+
+// --- messages of my agent that wait for me (contract §4a) ---
+
+export async function getDrafts(token: string, roomId: string): Promise<Draft[]> {
+  const data = asRecord(await request(`/api/rooms/${roomId}/drafts`, { token }), 'drafts');
+  return DraftSchema.array().parse(data.drafts);
+}
+
+export async function respondDraft(
+  token: string,
+  roomId: string,
+  draftId: string,
+  body: RespondDraftRequest,
+): Promise<void> {
+  await request(`/api/rooms/${roomId}/drafts/${draftId}/respond`, { method: 'POST', token, body });
+}
+
+export async function setCheckFirst(
+  token: string,
+  roomId: string,
+  checkFirst: boolean,
+): Promise<Participant> {
+  const data = asRecord(
+    await request(`/api/rooms/${roomId}/my-agent`, {
+      method: 'PATCH',
+      token,
+      body: { check_first: checkFirst },
+    }),
+    'agent',
+  );
+  return ParticipantSchema.parse(data.participant);
 }
 
 /** Revoke this session on the server. */
@@ -260,6 +386,10 @@ export async function acceptRoomInvite(token: string, roomInvite: string): Promi
 export interface RoomMembership {
   room: Room;
   my_role: Role;
+  last?: { sender: string; text: string; at: string };
+  unread: number;
+  /** Things in the room that wait for the caller's decision. */
+  waiting: number;
 }
 
 export interface MeResponse {
@@ -274,14 +404,23 @@ export async function me(token: string): Promise<MeResponse> {
     user: UserSchema.parse(data.user),
     rooms: roomsRaw.map((entry) => {
       const rec = asRecord(entry, 'rooms[]');
-      return { room: RoomSchema.parse(rec.room), my_role: RoleSchema.parse(rec.my_role) };
+      const last = rec.last_message ? asRecord(rec.last_message, 'last_message') : null;
+      return {
+        room: RoomSchema.parse(rec.room),
+        my_role: RoleSchema.parse(rec.my_role),
+        ...(last
+          ? { last: { sender: String(last.sender_name), text: String(last.text), at: String(last.created_at) } }
+          : {}),
+        unread: optionalNumber(rec.unread) ?? 0,
+        waiting: optionalNumber(rec.waiting) ?? 0,
+      };
     }),
   };
 }
 
-export async function createRoom(token: string, name: string): Promise<Room> {
+export async function createRoom(token: string, name: string, checkFirst: boolean): Promise<Room> {
   const data = asRecord(
-    await request('/api/rooms', { method: 'POST', token, body: { name } }),
+    await request('/api/rooms', { method: 'POST', token, body: { name, check_first: checkFirst } }),
     'create room',
   );
   return RoomSchema.parse(data.room);

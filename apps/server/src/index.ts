@@ -21,6 +21,10 @@ import { nowIso, Store, type UserRow } from './db.js';
 import { authMiddleware, isSessionExpired } from './auth.js';
 import { MessageRateLimiter } from './policy.js';
 import { WsHub } from './ws.js';
+import { Notifier } from './notify.js';
+import { demoRoutes } from './routes/demo.js';
+import { draftRoutes } from './routes/drafts.js';
+import { mailOffRoutes } from './routes/mailOff.js';
 import { startRetentionSweep } from './retention.js';
 import { mountStatic, resolveWebDist } from './static.js';
 import { authRoutes } from './routes/auth.js';
@@ -141,6 +145,8 @@ function main(): void {
   }
 
   const hub = new WsHub(store, config);
+  const notifier = Notifier.start(store, config);
+  if (notifier) hub.onNews = (roomId) => notifier.touch(roomId);
   const rateLimiter = new MessageRateLimiter();
   // Retention sweep: once on boot, then every 10 minutes (unref()'d interval).
   const stopRetentionSweep = startRetentionSweep(store);
@@ -162,7 +168,8 @@ function main(): void {
 
   // /api/auth/login (no auth) + /api/me (self-authenticated).
   app.use('/api', authRoutes(store, config));
-  app.use('/api', signInRoutes(store, config));
+  if (config.demo) app.use('/api', demoRoutes(config.demo));
+  app.use('/api', signInRoutes(store, hub, config));
   // Everything else under /api requires a session or bridge token.
   app.use('/api', authMiddleware(store, config.sessionTtlDays));
   app.use('/api', accountRoutes(store, hub, config));
@@ -173,6 +180,7 @@ function main(): void {
   app.use('/api', pauseRoutes(store, hub, config));
   app.use('/api', summaryRoutes(store, hub, config));
   app.use('/api', messageRoutes(store, hub, config, rateLimiter));
+  app.use('/api', draftRoutes(store, hub, config));
   app.use('/api', artifactRoutes(store, hub, config));
   app.use('/api', approvalRoutes(store, hub));
   app.use('/api', exportRoutes(store));
@@ -182,6 +190,8 @@ function main(): void {
     next(notFound('Unknown API route.'));
   });
 
+  app.use(mailOffRoutes(store));
+
   if (config.site) {
     app.use(
       siteRoutes(config.site, {
@@ -189,6 +199,7 @@ function main(): void {
         freeStorage: config.roomStorageBytes,
         paidStorage: config.maxRoomStorageBytes,
         payments: config.paddle !== null,
+        demo: config.demo !== null,
       }),
     );
   }
@@ -240,6 +251,7 @@ function main(): void {
     if (shuttingDown) return;
     shuttingDown = true;
     stopRetentionSweep();
+    notifier?.stop();
     hub.close();
     server.close(() => {
       store.close();

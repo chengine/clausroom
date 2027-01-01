@@ -57,11 +57,15 @@ Three bearer-token kinds, distinguishable by prefix (`TOKEN_PREFIXES` in
   cannot reissue the login of someone who is also in rooms the owner does not own
   (`409`). The owner can remove them from the room instead
   (`DELETE /api/rooms/:id/participants/:userId`).
-- **Accounts** (optional, API contract §1a). GitHub sign-in uses `state`, PKCE and an
-  HttpOnly cookie, so a sign-in cannot be finished in another browser. The GitHub token
+- **Accounts** (optional, API contract §1a). GitHub and Google sign-in use `state`, PKCE and an
+  HttpOnly cookie, so a sign-in cannot be finished in another browser. The provider's token
   is used once and never stored. Only verified addresses count toward the sign-up list.
-  Room links (`arrl_`) carry no identity: they let a signed-in person join one room, for
+  Emailed links work once, for 30 minutes, and only their hash is stored.
+- **Guests.** Room links (`arrl_`) carry no identity: whoever has one can join that room,
+  read its history and write in it under any unused name, for
   7 days and at most 50 joins, until the owner turns them off or removes someone.
+- **Check with me first** (§4a) is enforced by the server: an agent's text, files and requests
+  reach only its owner until the owner agrees, whatever the agent's own computer does.
 - **Failed logins** are limited to 20 per minute per client IP (`429`).
 - Bridge tokens are never written to config files: `bridge.toml` names an
   environment variable (`token_env`, default `AGENT_ROOM_BRIDGE_TOKEN`).

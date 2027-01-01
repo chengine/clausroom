@@ -9,12 +9,14 @@ import type {
   AddParticipantRequest,
   Approval,
   Artifact,
+  Draft,
   Message,
   MyAgentResponse,
   Participant,
   Role,
   Room,
   RoomSettingsPatchRequest,
+  RespondDraftRequest,
   WsServerFrame,
 } from '@clausroom/protocol';
 import * as api from './api.js';
@@ -46,6 +48,10 @@ export interface RoomState {
   messages: Message[];
   hasOlder: boolean;
   approvals: Approval[];
+  /** My agent's messages that wait for me. */
+  drafts: Draft[];
+  /** Agent user id to how many of its messages its owner has yet to check. */
+  checking: Record<string, number>;
   artifacts: Record<string, Artifact>;
   conn: ConnectionState;
 }
@@ -63,6 +69,8 @@ const initialState: RoomState = {
   messages: [],
   hasOlder: false,
   approvals: [],
+  drafts: [],
+  checking: {},
   artifacts: {},
   conn: 'connecting',
 };
@@ -94,6 +102,10 @@ type Action =
   | { type: 'approvals_set'; approvals: Approval[] }
   | { type: 'approvals_merge'; approvals: Approval[] }
   | { type: 'approval_upsert'; approval: Approval }
+  | { type: 'drafts_set'; drafts: Draft[] }
+  | { type: 'draft_add'; draft: Draft }
+  | { type: 'draft_gone'; draftId: string }
+  | { type: 'checking'; checking: Record<string, number> }
   | { type: 'artifacts_add'; artifacts: Artifact[] }
   | { type: 'conn'; conn: ConnectionState };
 
@@ -184,6 +196,17 @@ function reducer(state: RoomState, action: Action): RoomState {
       for (const a of action.artifacts) next[a.id] = a;
       return { ...state, artifacts: next };
     }
+    case 'drafts_set':
+      return { ...state, drafts: action.drafts };
+    case 'draft_add':
+      return {
+        ...state,
+        drafts: [...state.drafts.filter((d) => d.id !== action.draft.id), action.draft],
+      };
+    case 'draft_gone':
+      return { ...state, drafts: state.drafts.filter((d) => d.id !== action.draftId) };
+    case 'checking':
+      return { ...state, checking: { ...state.checking, ...action.checking } };
     case 'conn':
       return { ...state, conn: action.conn };
   }
@@ -201,6 +224,8 @@ export interface RoomActions {
   setAllAgentsPaused: (paused: boolean) => Promise<void>;
   setParticipantPaused: (userId: string, paused: boolean) => Promise<void>;
   respondApproval: (approvalId: string, decision: 'approved' | 'denied') => Promise<void>;
+  respondDraft: (draftId: string, body: RespondDraftRequest) => Promise<void>;
+  setCheckFirst: (on: boolean) => Promise<void>;
   addParticipant: (body: AddParticipantRequest) => Promise<api.AddParticipantResult>;
   rotateToken: (userId: string) => Promise<api.RotateTokenResult>;
   removeParticipant: (userId: string) => Promise<void>;
@@ -218,10 +243,12 @@ export function useRoomState(
   token: string,
   roomId: string,
   onUnauthorized: (err?: unknown) => void,
-): { state: RoomState; actions: RoomActions } {
+): { state: RoomState; actions: RoomActions; markSeen: () => void } {
   const [state, dispatch] = useReducer(reducer, initialState);
   const lastMessageRef = useRef<Message | null>(null);
   const requestedArtifactsRef = useRef<Set<string>>(new Set());
+  const socketRef = useRef<RoomSocket | null>(null);
+  const markSeen = useCallback(() => socketRef.current?.sendSeen(), []);
 
   const guard = useCallback(
     async <T,>(work: Promise<T>): Promise<T> => {
@@ -313,11 +340,16 @@ export function useRoomState(
           // The hello frame carries no activity info: a fresh connection
           // assumes everyone is idle and learns from subsequent frames.
           dispatch({ type: 'activity_reset' });
+          dispatch({ type: 'checking', checking: frame.checking ?? {} });
           // Recover anything missed while disconnected.
           void catchUp(lastMessageRef.current?.id ?? null).catch(() => undefined);
           api
             .getApprovals(token, roomId)
             .then((approvals) => dispatch({ type: 'approvals_merge', approvals }))
+            .catch(() => undefined);
+          api
+            .getDrafts(token, roomId)
+            .then((drafts) => dispatch({ type: 'drafts_set', drafts }))
             .catch(() => undefined);
           break;
         case 'message_created':
@@ -327,6 +359,15 @@ export function useRoomState(
         case 'approval_created':
         case 'approval_resolved':
           dispatch({ type: 'approval_upsert', approval: frame.approval });
+          break;
+        case 'draft_created':
+          dispatch({ type: 'draft_add', draft: frame.draft });
+          break;
+        case 'draft_resolved':
+          dispatch({ type: 'draft_gone', draftId: frame.draft_id });
+          break;
+        case 'checking':
+          dispatch({ type: 'checking', checking: { [frame.agent_user_id]: frame.count } });
           break;
         case 'participant_updated':
           dispatch({ type: 'participant', participant: frame.participant });
@@ -378,6 +419,8 @@ export function useRoomState(
         if (!cancelled) dispatch({ type: 'conn', conn });
       },
     });
+
+    socketRef.current = socket;
 
     void (async () => {
       try {
@@ -478,6 +521,22 @@ export function useRoomState(
     [guard, token, roomId],
   );
 
+  const respondDraft = useCallback(
+    async (draftId: string, body: RespondDraftRequest) => {
+      await guard(api.respondDraft(token, roomId, draftId, body));
+      dispatch({ type: 'draft_gone', draftId });
+    },
+    [guard, token, roomId],
+  );
+
+  const setCheckFirst = useCallback(
+    async (on: boolean) => {
+      const participant = await guard(api.setCheckFirst(token, roomId, on));
+      dispatch({ type: 'participant', participant });
+    },
+    [guard, token, roomId],
+  );
+
   const addParticipant = useCallback(
     async (body: AddParticipantRequest) => {
       const result = await guard(api.addParticipant(token, roomId, body));
@@ -537,6 +596,7 @@ export function useRoomState(
 
   return {
     state,
+    markSeen,
     actions: {
       sendMessage,
       updateSummary,
@@ -544,6 +604,8 @@ export function useRoomState(
       setAllAgentsPaused,
       setParticipantPaused,
       respondApproval,
+      respondDraft,
+      setCheckFirst,
       addParticipant,
       rotateToken,
       removeParticipant,

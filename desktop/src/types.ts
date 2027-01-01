@@ -8,7 +8,7 @@ export interface RoomView {
   folder: string;
   agents: string[];
   auto: boolean;
-  status: 'off' | 'starting' | 'watching' | 'working' | 'waiting' | 'failed';
+  status: 'off' | 'starting' | 'watching' | 'working' | 'waiting' | 'checking' | 'failed';
   detail?: string;
 }
 

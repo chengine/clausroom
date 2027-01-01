@@ -69,6 +69,11 @@ export class RoomSocket {
     this.handlers.onState('stopped');
   }
 
+  /** Tell the server that a person has the room in front of them. */
+  sendSeen(): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'seen' }));
+  }
+
   private connect(): void {
     if (this.stopped) return;
     this.handlers.onState(this.everConnected ? 'reconnecting' : 'connecting');

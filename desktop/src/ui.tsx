@@ -212,6 +212,8 @@ function statusText(room: RoomView): string {
       return 'Working on an answer…';
     case 'waiting':
       return 'Waiting for a person to reply in the room.';
+    case 'checking':
+      return 'An answer is waiting for your OK. Open the room to check it.';
     case 'failed':
       return room.detail ?? 'Something went wrong.';
   }

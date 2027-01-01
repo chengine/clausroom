@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 /**
  * Entity id prefixes. Ids look like `user_a1b2c3...` — prefix + '_' + 24 hex chars.
  */
-export const ID_PREFIXES = ['user', 'room', 'msg', 'art', 'apr', 'tok'] as const;
+export const ID_PREFIXES = ['user', 'room', 'msg', 'art', 'apr', 'tok', 'drf'] as const;
 export type IdPrefix = (typeof ID_PREFIXES)[number];
 
 /**

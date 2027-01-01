@@ -34,6 +34,9 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
         throw forbidden('Only human session tokens can create rooms.');
       }
       const body = parse(CreateRoomRequestSchema, req.body);
+      if (auth.user.is_guest === 1) {
+        throw forbidden('Sign in first, so that you can always get back to your rooms.');
+      }
       assertCanCreateRoom(store, config, auth.user);
       const now = nowIso();
       const room = {
@@ -42,6 +45,7 @@ export function roomRoutes(store: Store, config: ServerConfig, hub: WsHub): Rout
         created_by: auth.user.id,
         created_at: now,
         agents_paused: 0,
+        check_first: body.check_first ? 1 : 0,
         archived_at: null,
         summary_markdown: null,
         summary_updated_by: null,

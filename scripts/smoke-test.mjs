@@ -945,7 +945,7 @@ async function main() {
         (f) =>
           f.type === 'message_created' &&
           f.message.message_type === 'system_event' &&
-          f.message.body_markdown.includes(bigApprovalId),
+          / let .+ share .+\.$/.test(f.message.body_markdown),
         5000,
         'approval system_event message',
       );
@@ -2559,6 +2559,256 @@ async function main() {
       }
     });
 
+    await step('client-room', async () => {
+      // Stand-ins for Google, Resend and the Claude API.
+      const google = { gina: { sub: '9', name: 'Gina', email: 'gina@gmail.com', email_verified: true } };
+      const mails = [];
+      const asked = [];
+      const services = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (d) => (raw += d));
+        req.on('end', () => {
+          res.setHeader('content-type', 'application/json');
+          const reply = (body) => res.end(JSON.stringify(body));
+          const bearer = (req.headers.authorization ?? '').replace('Bearer ', '');
+          if (req.url === '/token') return reply({ access_token: new URLSearchParams(raw).get('code') });
+          if (req.url === '/userinfo') return reply(google[bearer]);
+          if (req.url === '/emails') {
+            assertEq(bearer, 'mail-key', 'Resend key');
+            mails.push(JSON.parse(raw));
+            return reply({ id: 'x' });
+          }
+          asked.push(JSON.parse(raw));
+          return reply({
+            id: 'msg_1', type: 'message', role: 'assistant', model: 'm', stop_reason: 'end_turn', stop_sequence: null,
+            content: [{ type: 'text', text: 'On Friday.' }],
+            usage: { input_tokens: 1, output_tokens: 1 },
+          });
+        });
+      });
+      await new Promise((r) => services.listen(0, '127.0.0.1', r));
+      const servicesUrl = `http://127.0.0.1:${services.address().port}`;
+      const dir = path.join(tmpRoot, 'client-server');
+      const srv = await spawnServerProc(
+        {
+          AGENT_ROOM_DB: path.join(dir, 'db.sqlite'),
+          AGENT_ROOM_ARTIFACT_DIR: path.join(dir, 'artifacts'),
+          AGENT_ROOM_PUBLIC_BASE_URL: 'https://rooms.example.com',
+          AGENT_ROOM_GOOGLE_CLIENT_ID: 'id',
+          AGENT_ROOM_GOOGLE_CLIENT_SECRET: 'secret',
+          AGENT_ROOM_GOOGLE_URL: servicesUrl,
+          RESEND_API_KEY: 'mail-key',
+          RESEND_API_URL: servicesUrl,
+          AGENT_ROOM_MAIL_FROM: 'Rooms <hi@example.com>',
+          AGENT_ROOM_NOTIFY_DELAY_SECONDS: '0.5',
+          AGENT_ROOM_DEMO_API_KEY: 'demo-key',
+          AGENT_ROOM_DEMO_API_URL: servicesUrl,
+          AGENT_ROOM_DEMO_DAILY_LIMIT: '2',
+          AGENT_ROOM_SIGNUPS: 'open',
+        },
+        'client-server',
+      );
+      extraProcs.push(srv.proc);
+      let daemon = null;
+      try {
+        const base = `http://127.0.0.1:${srv.port}`;
+        const call = (method, apiPath, token, json) => api(method, apiPath, { base, token, json });
+        const mailTo = async (address, count) => {
+          for (let i = 0; i < 100; i += 1) {
+            const mine = mails.filter((m) => m.to[0] === address);
+            if (mine.length >= count) return mine[count - 1];
+            await sleep(50);
+          }
+          throw new SmokeFailure(`no email number ${count} for ${address}`);
+        };
+        const linkToken = (mail) => /#m=([\w-]+)/.exec(mail.text)[1];
+        const emailIn = async (email, token, count = 1) => {
+          expectStatus(await call('POST', '/api/auth/email/start', token, { email }), 200, 'email link');
+          return linkToken(await mailTo(email, count));
+        };
+        const finish = (token) => call('POST', '/api/auth/email/finish', undefined, { token });
+        const say = (token, room, body, extra = {}) =>
+          call('POST', `/api/rooms/${room}/messages`, token, { message_type: 'human_message', body_markdown: body, ...extra });
+        const rows = (sql, ...args) => {
+          const db = new Database(path.join(dir, 'db.sqlite'), { readonly: true });
+          try {
+            return db.prepare(sql).all(...args);
+          } finally {
+            db.close();
+          }
+        };
+
+        // An emailed link works once. Google with the same address opens the same account.
+        const link = await emailIn('gina@gmail.com');
+        const first = expectStatus(await finish(link), 200, 'email sign-in').data;
+        expectError(await finish(link), 404, 'not_found', 'the same link again');
+        const start = await call('POST', '/api/auth/google/start', undefined, {});
+        const state = new URL(start.data.url).searchParams.get('state');
+        const back = await fetch(`${base}/api/auth/google/callback?code=gina&state=${state}`, {
+          redirect: 'manual',
+          headers: { cookie: start.headers.get('set-cookie').split(';')[0] },
+        });
+        const gina = new URLSearchParams(new URL(back.headers.get('location')).hash.slice(1)).get('s');
+        assertEq((await call('GET', '/api/me', gina)).data.user.id, first.user.id, 'one account per address');
+
+        // A client joins with the link and a name.
+        const room = expectStatus(
+          await call('POST', '/api/rooms', gina, { name: 'Bakery', check_first: true }),
+          201,
+          'room',
+        ).data.room.id;
+        const invite = (await call('POST', `/api/rooms/${room}/invites`, gina, {})).data.room_invite;
+        const preview = expectStatus(await call('POST', '/api/invites/preview', undefined, { room_invite: invite }), 200, 'preview');
+        assertEq(preview.data.room_name, 'Bakery', 'preview names the room');
+        assertEq(preview.data.owner_name, 'Gina', 'preview names the owner');
+        const guestJoin = (name, room_invite = invite) =>
+          call('POST', '/api/invites/guest', undefined, { room_invite, display_name: name });
+        expectError(await guestJoin('Dana', 'arrl_nope'), 404, 'not_found', 'made-up link');
+        const dana = expectStatus(await guestJoin('Dana'), 201, 'guest').data;
+        assertEq(dana.user.guest, true, 'marked as a guest');
+        expectError(await guestJoin(' gina '), 409, 'conflict', "the owner's name");
+        expectError(await call('POST', '/api/rooms', dana.session_token, { name: 'x' }), 403, 'forbidden', 'guest opens a room');
+
+        // The agent introduces itself and answers, and its owner checks both.
+        const mine = expectStatus(await call('POST', `/api/rooms/${room}/my-agent`, gina, { agent_name: 'Bot' }), 200, 'agent').data;
+        const bot = mine.participant.user_id;
+        assertEq(mine.participant.check_first, true, 'the room decides for new agents');
+        const ginaWs = await WsProbe.connect(`ws://127.0.0.1:${srv.port}/ws?room_id=${room}&token=${gina}`);
+        const danaWs = await WsProbe.connect(`ws://127.0.0.1:${srv.port}/ws?room_id=${room}&token=${dana.session_token}`);
+        probes.push(ginaWs, danaWs);
+        const question = expectStatus(await say(dana.session_token, room, 'When do we launch?'), 201, 'question').data.message;
+        const engine = path.join(tmpRoot, 'client-engine.mjs');
+        await fsp.writeFile(
+          engine,
+          "let input = ''; for await (const c of process.stdin) input += c;\n" +
+            "console.log(input.includes('You have just joined') ? 'Hi, I know the bakery website.\\n- When does it open?\\n- What is left?\\n- Can I edit it?' : 'On Monday.\\nConfidence: medium');\n",
+        );
+        const config = path.join(tmpRoot, 'client-bridge.toml');
+        await fsp.writeFile(
+          config,
+          [
+            '[identity]', 'human_name = "Gina"', 'agent_name = "Bot"', 'bridge_name = "b"',
+            '[room]', `server_url = ${tomlStr(base)}`, `room_id = ${tomlStr(room)}`, 'token_env = "AGENT_ROOM_BRIDGE_TOKEN"',
+            '[policy]', 'allow_agent_to_send_text = true',
+            '[filesystem]', `roots = [${tomlStr(projectDir)}]`,
+            '[auto]', 'engine = "custom"', `workdir = ${tomlStr(projectDir)}`, 'introduce = true',
+            `custom_command = ${JSON.stringify([process.execPath, engine])}`, '',
+          ].join('\n'),
+        );
+        daemon = spawn(process.execPath, [BRIDGE_ENTRY, 'auto', '--config', config], {
+          env: { ...inheritedChildEnv(), HOME: bridgeHome, USERPROFILE: bridgeHome, AGENT_ROOM_BRIDGE_TOKEN: mine.bridge_token },
+          stdio: ['ignore', 'ignore', 'inherit'],
+        });
+        extraProcs.push(daemon);
+        const intro = (await ginaWs.waitFor((f) => f.type === 'draft_created', 20_000, 'introduction')).draft;
+        assertEq(intro.choices?.length, 3, 'three questions to tap');
+        // Asked before the agent first came, and still answered.
+        const answer = (
+          await ginaWs.waitFor((f) => f.type === 'draft_created' && f.draft.reply_to_message_id === question.id, 20_000, 'answer')
+        ).draft;
+        await danaWs.waitFor((f) => f.type === 'checking' && f.count === 2, 5000, 'the client sees that it is being checked');
+        assert(!JSON.stringify(danaWs.frames).includes('Monday'), 'the client got the unchecked answer');
+        assert(!JSON.stringify((await call('GET', `/api/rooms/${room}/messages`, dana.session_token)).data).includes('Monday'), 'unchecked answer in the history');
+        assertEq((await call('GET', `/api/rooms/${room}/drafts`, dana.session_token)).data.drafts.length, 0, "the client's drafts");
+
+        const respond = (token, id, json) => call('POST', `/api/rooms/${room}/drafts/${id}/respond`, token, json);
+        expectError(await respond(dana.session_token, answer.id, { decision: 'send' }), 404, 'not_found', 'the client approves');
+        expectError(await respond(mine.bridge_token, answer.id, { decision: 'send' }), 404, 'not_found', 'the agent approves');
+        expectStatus(await respond(gina, intro.id, { decision: 'discard' }), 200, 'discard');
+        const sent = expectStatus(
+          await respond(gina, answer.id, { decision: 'send', body_markdown: 'On Friday.' }),
+          200,
+          'send an edited answer',
+        ).data.message;
+        assertEq(sent.sender.id, bot, 'posted as the agent');
+        assertEq(sent.body_markdown, 'On Friday.', "in the owner's words");
+        expectError(await respond(gina, answer.id, { decision: 'send' }), 404, 'not_found', 'sending twice');
+        await danaWs.waitFor((f) => f.type === 'message_created' && f.message.id === sent.id, 5000, 'the answer');
+
+        // What the agent asks to share, and a refusal, stay between it and its owner.
+        const request = expectStatus(
+          await call('POST', `/api/rooms/${room}/approvals`, mine.bridge_token, {
+            approval_type: 'other',
+            reviewer_user_id: first.user.id,
+            payload: { description: 'secret plan' },
+          }),
+          201,
+          'request',
+        ).data.approval;
+        expectStatus(await call('POST', `/api/rooms/${room}/approvals/${request.id}/respond`, gina, { decision: 'denied' }), 200, 'deny');
+        assertEq((await call('GET', `/api/rooms/${room}/approvals`, dana.session_token)).data.approvals.length, 0, 'private request');
+        await sleep(200);
+        assert(!danaWs.frames.some((f) => f.type.startsWith('approval')), 'private request on the socket');
+        const note = multipartBody('note.txt', 'hello');
+        expectError(
+          await api('POST', `/api/rooms/${room}/artifacts`, {
+            base, token: mine.bridge_token, body: note.body, headers: { 'content-type': note.contentType },
+          }),
+          403,
+          'approval_required',
+          'a small file while checking is on',
+        );
+        expectError(
+          await call('PUT', `/api/rooms/${room}/summary`, mine.bridge_token, { summary_markdown: 'x' }),
+          403,
+          'forbidden',
+          'the summary while checking is on',
+        );
+        expectError(await call('PATCH', `/api/rooms/${room}/my-agent`, mine.bridge_token, { check_first: false }), 403, 'forbidden', 'the agent turns it off');
+        expectStatus(await call('PATCH', `/api/rooms/${room}/my-agent`, gina, { check_first: false }), 200, 'turn it off');
+        const more = (await say(dana.session_token, room, 'And then?')).data.message;
+        await danaWs.waitFor((f) => f.type === 'message_created' && f.message.reply_to_message_id === more.id, 20_000, 'a direct answer');
+
+        // Gina never had the room open, so she heard by email: once, until she comes back.
+        const news = await mailTo('gina@gmail.com', 2);
+        assert(news.text.includes(`https://rooms.example.com/app?room=${room}`), 'link to the room');
+        await sleep(1200);
+        assertEq(mails.filter((m) => m.to[0] === 'gina@gmail.com').length, 2, 'one email until she is back');
+        ginaWs.send({ type: 'seen' });
+        await sleep(100);
+        await say(dana.session_token, room, 'Hello?');
+        const second = await mailTo('gina@gmail.com', 3);
+        assert(second.text.includes('Hello?') && second.subject.includes('Dana'), 'the newest message');
+        const off = new URL(second.headers['List-Unsubscribe'].slice(1, -1));
+        await fetch(base + off.pathname + off.search);
+        assertEq((await call('GET', `/api/rooms/${room}/notifications`, gina)).data.on, true, 'opening the link changes nothing');
+        await fetch(base + off.pathname + off.search, { method: 'POST', body: new URLSearchParams({ a: '1' }) });
+        assertEq((await call('GET', `/api/rooms/${room}/notifications`, gina)).data.on, false, 'turned off');
+
+        // A guest who adds an address keeps everything, and only the new session works.
+        const kept = expectStatus(await finish(await emailIn('dana@example.com', dana.session_token)), 200, 'guest adds email').data;
+        assertEq(kept.user.id, dana.user.id, 'same person');
+        assertEq(kept.user.guest, false, 'no longer a guest');
+        expectError(await call('GET', '/api/me', dana.session_token), 401, 'unauthorized', 'old guest session');
+        // If the address has an account already, the guest's room moves there.
+        const other = expectStatus(await guestJoin('Dee'), 201, 'guest again').data;
+        await say(other.session_token, room, 'from Dee');
+        const merged = expectStatus(await finish(await emailIn('dana@example.com', other.session_token, 2)), 200, 'known address').data;
+        assertEq(merged.user.id, dana.user.id, 'the account that was there');
+        const people = (await call('GET', `/api/rooms/${room}`, gina)).data.participants.filter((p) => p.user.kind === 'human');
+        assertEq(people.length, 2, 'Dee is gone from the room');
+        assertEq(rows("SELECT sender_id FROM messages WHERE body_markdown = 'from Dee'")[0].sender_id, dana.user.id, 'her message moved');
+
+        // The room list says what is new and what waits.
+        const entry = (await call('GET', '/api/me', merged.session_token)).data.rooms[0];
+        assertEq(entry.room.id, room, 'room list');
+        assert(entry.last_message.text.length > 0 && entry.unread >= 0 && entry.waiting === 0, 'room list details');
+
+        // The sample agent on the home page, with its daily limit.
+        const ask = () => call('POST', '/api/demo', undefined, { question: 'When?' });
+        assertEq(expectStatus(await ask(), 200, 'sample').data.answer, 'On Friday.', 'sample answer');
+        assertEq(asked[0].messages[0].content, 'When?', 'the question went out');
+        expectStatus(await ask(), 200, 'sample again');
+        expectError(await ask(), 429, 'rate_limited', 'daily limit');
+
+        expectStatus(await call('DELETE', `/api/rooms/${room}`, gina), 200, 'delete the room');
+        assertEq(rows('SELECT id FROM drafts').length, 0, 'drafts left behind');
+      } finally {
+        if (daemon) await killChild(daemon);
+        services.close();
+      }
+    });
+
     await step('billing', async () => {
       const calls = [];
       let paddleUp = true;
@@ -2678,6 +2928,10 @@ async function main() {
         expectStatus(await call('DELETE', '/api/me', ann), 200, 'delete account');
         assertEq(calls.at(-1).url, '/subscriptions/sub_1/cancel', 'subscription cancelled');
 
+        const home = await (await fetch(`${base}/`)).text();
+        assert(home.includes('Your clients ask. Your agent answers.') && home.includes('/home.js'), 'home page');
+        assert(!home.includes('sample-form'), 'no live sample agent without a key');
+        assert((await (await fetch(`${base}/app`)).text()).includes('id="root"'), 'the app lives at /app');
         for (const name of ['pricing', 'terms', 'privacy', 'refunds', 'pay']) {
           const res = await fetch(`${base}/${name}`);
           const html = await res.text();

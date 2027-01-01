@@ -134,7 +134,7 @@ export function artifactRoutes(store: Store, hub: WsHub, config: ServerConfig): 
     uploadMiddleware,
     h(async (req, res) => {
       const auth = getAuth(req);
-      const { room } = getRoomCtx(req);
+      const { room, participant } = getRoomCtx(req);
       const file = req.file;
       if (!file) throw validation('A `file` field is required (multipart/form-data).');
 
@@ -167,6 +167,7 @@ export function artifactRoutes(store: Store, hub: WsHub, config: ServerConfig): 
         let consumeApprovalId: string | null = null;
         if (auth.user.kind === 'agent') {
           const needsApproval =
+            participant.check_first === 1 ||
             sizeBytes > config.requireApprovalBytes ||
             matchesSecretNameGlob(sanitized, file.originalname) ||
             isArchive(file.originalname, mimeType) ||

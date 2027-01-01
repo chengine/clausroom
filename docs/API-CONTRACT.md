@@ -102,7 +102,10 @@ Response `200`:
 }
 ```
 
-`rooms` lists every room where the caller is a participant, ascending by `created_at`.
+`rooms` lists every room where the caller is a participant, ascending by `created_at`. Each entry
+also has `last_message` (`{ sender_name, text, created_at }` or `null`), `unread` (messages from
+others since the caller last had the room open, at most 50) and `waiting` (drafts and approval
+requests that need the caller's decision). `user.guest` is `true` for a guest (§1a).
 
 ### Web join links (`/join`)
 
@@ -123,7 +126,7 @@ origin); it is also returned as `public_base_url` by `GET /api/rooms/:id` (§3).
 
 1. Read `location.hash`; parse the fragment as `key=value`. Recognize these
    keys: `i` (an `arit_` invite) and `s` (an `arst_` session). If both are present,
-   `s` wins. Servers with accounts add `r` and `e` (§1a).
+   `s` wins. §1a adds `r`, `m` and `e`.
 2. For `i=<invite>`: `POST /api/auth/login` with `{ invite_token }`; on success
    store the returned `session_token` as the active session.
 3. For `s=<session>`: store the session token directly (no server call to
@@ -145,36 +148,73 @@ token — treat these links as secrets and deliver them over a trusted channel.
 
 ## 1a. Accounts and room links
 
-Optional: on only when a GitHub OAuth app is configured (§10). Without one, everything
-else in this contract works unchanged and the two GitHub endpoints answer `404`.
+People join a room as **guests** with its link and a name, on any server. Accounts are
+optional: each way to sign in (GitHub, Google, emailed link) is on when it is configured (§10),
+and its endpoints answer `404` otherwise.
+
+An account can have several identities: GitHub id, Google id, and at most one owner per verified
+email address. Signing in another way opens the same account when the provider proves the same
+address. Google proves it only for `gmail.com` and Workspace (`hd`) addresses. GitHub proves it
+for its primary verified address.
 
 ### GET /api/auth/config
 
-No auth. `200`: `{ "github": true, "signups": "invited", "site": true, "app_downloads": "https://…" }`.
-`github`: people can sign in with GitHub. `site`: the public pages are on. `app_downloads`:
+No auth. `200`: `{ "github": true, "google": true, "email": true, "signups": "invited", "site": true, "app_downloads": "https://…" }`.
+`github`, `google`, `email`: the ways to sign in. `site`: the public pages are on. `app_downloads`:
 the folder holding `clausroom-mac.dmg` and `clausroom-windows.exe`, or `null` when the
 desktop app is not offered.
 
-### POST /api/auth/github/start
+### POST /api/auth/\<github|google\>/start
 
 No auth. Body `{ "room_invite"?: "arrl_…" }`. `200`: `{ "url": "https://github.com/login/oauth/authorize?…" }`,
 the address to send the browser to. Also sets an HttpOnly, `SameSite=Lax` cookie that
 ties the sign-in to this browser for 10 minutes. The flow uses `state` and PKCE.
 
-### GET /api/auth/github/callback
+### GET /api/auth/\<github|google\>/callback
 
-GitHub returns here; register `<public_base_url>/api/auth/github/callback` as the OAuth
+The provider returns here; register `<public_base_url>/api/auth/<provider>/callback` as the OAuth
 app's callback. Always answers `303` to one of:
 
 | Location | Meaning |
 |---|---|
 | `/join#s=<arst_ session>` | Signed in. `&r=<arrl_ link>` is added when the sign-in began from a room link; the client then accepts it. |
-| `/join#e=cancelled` | The person declined at GitHub. |
+| `/join#e=cancelled` | The person declined there. |
 | `/join#e=not_invited` | No account, and sign-ups are by invitation. |
 | `/join#e=failed` | Anything else, such as an expired or foreign flow. |
 
 A first sign-in creates the account. While `AGENT_ROOM_SIGNUPS` is `invited`, that needs
-a live room link or a **verified** GitHub address listed in `AGENT_ROOM_SIGNUP_EMAILS`.
+a live room link or a **verified** address listed in `AGENT_ROOM_SIGNUP_EMAILS`.
+
+### POST /api/auth/email/start
+
+No auth needed. Body `{ "email", "room_invite"? }`. Emails `<public_base_url>/join#m=<token>`, which
+works once, for 30 minutes. Answers `200` `{ "ok": true }` whether or not the address has an
+account. With a guest's session in `Authorization`, the address is added to that guest. At most 5
+emails per address and 20 per IP an hour (`429 rate_limited`).
+
+### POST /api/auth/email/finish
+
+No auth. Body `{ "token" }`. `200`: `{ "session_token", "user", "room_invite": string | null }`. The
+page asks for a button press first, because mail scanners open links. `404` for a used or old link,
+`403` when sign-ups are by invitation. For a guest's link: the guest becomes an account and their
+earlier sessions end; if the address already has an account, the guest's rooms, messages and agents
+move to it.
+
+### POST /api/invites/preview
+
+No auth. Body `{ "room_invite" }`. `200`: `{ "room_name", "owner_name", "agent_names" }`; `404` for a
+link that no longer works.
+
+### POST /api/invites/guest
+
+No auth. Body `{ "room_invite", "display_name" }`. Joins the room as a new guest. `201`:
+`{ "session_token", "user", "room" }`. `409 conflict` when someone in the room has that name. At most
+30 an hour per IP. A guest can do everything a person in the room can, except open rooms
+(`403` on `POST /api/rooms`), until they add an address.
+
+### PATCH /api/me
+
+Session auth. Body `{ "display_name" }`. `200`: `{ "user" }`.
 
 ### POST /api/auth/logout
 
@@ -247,6 +287,21 @@ subscription immediately first, and does nothing if that fails.
 
 ---
 
+## 1c. Notification emails
+
+On when email is configured (§10). `AGENT_ROOM_NOTIFY_DELAY_SECONDS` after something new, each
+person with an address who has not had the room open since gets one email: who wrote, the start of
+the newest message, how many more there are, and whether something waits for their decision. No
+other email about that room follows until they have been back. A person's own agents' messages do
+not count, and agents get none. The page sends the `seen` frame (§8) while a person is there.
+
+- `GET /api/rooms/:id/notifications`: session auth. `{ "available", "address", "on" }`.
+- `PUT /api/rooms/:id/notifications`: session auth. Body `{ "on" }`.
+- `GET /mail/off?t=<token>` shows a button, and `POST` to the same address turns the emails for
+  that room off. No auth; the token is in each email, which also carries `List-Unsubscribe`.
+
+---
+
 ## 2. Bootstrap (first run)
 
 On startup with an **empty database** (no rows in `users`), the server must:
@@ -300,7 +355,8 @@ API default to `can_send` true (false for `observer`) and `can_upload` true, `pa
 
 Auth: **human session token only** (bridge tokens → `403 forbidden`).
 
-Request (`CreateRoomRequest`): `{ "name": "Project Debug Room" }`
+Request (`CreateRoomRequest`): `{ "name": "Project Debug Room", "check_first"?: false }`.
+`check_first` is the starting value for agents that join (§4a).
 
 Response `201`:
 
@@ -738,7 +794,8 @@ button posts a `human_message` whose `body_markdown` is **exactly** the choice
 text and whose `reply_to_message_id` is the card message's id. A card counts as
 **answered** once any human (non-agent) reply in the room — button click or typed
 — has a body exactly equal to one of its choices; answered cards render their
-buttons disabled, highlighting the chosen one. `choices` is stored verbatim
+buttons disabled, highlighting the chosen one. When every choice ends with `?`, they are
+suggested questions instead and stay open. `choices` is stored verbatim
 (`messages.choices_json`) and returned on the `Message` object (`null`/omitted
 when unset); it has no server-side semantics beyond validation rule 9.
 
@@ -772,6 +829,30 @@ Side effects for every accepted message:
 
 - Broadcast WS frame `message_created` to all sockets in the room.
 - Log exactly one stdout line: `MSG <room_id> <sender_id> <message_type>`.
+
+---
+
+## 4a. Check with me first
+
+While an agent's participant has `check_first: true`, nothing it says reaches the room before its
+owner has agreed. It starts as the room's `check_first`, and only the owner can change it.
+
+- `POST …/messages` from the agent passes the same checks as always, then answers `202`
+  `{ "held": true, "draft_id" }` instead of `201`. At most 20 drafts wait per agent
+  (`429 rate_limited`).
+- Every upload needs an approval, whatever its size (§5).
+- Its approval requests, and the system message of a denied one, are visible only to it and its owner.
+- `PUT …/summary` answers `403`.
+
+`GET /api/rooms/:id/drafts` → `{ "drafts": Draft[] }`, those that wait for the caller.
+
+`POST /api/rooms/:id/drafts/:draftId/respond`: the agent's owner. Body
+`{ "decision": "send" | "discard", "body_markdown"? }`. `send` posts it as the agent's message, in the
+owner's wording if given (then without `confidence`). `200`: `{ "message": Message | null }`. `404` once
+it was dealt with. Drafts do not expire.
+
+`PATCH /api/rooms/:id/my-agent`: session auth. Body `{ "check_first": boolean }`. `200`: `{ "participant" }`.
+Drafts that already wait stay.
 
 ---
 
@@ -987,7 +1068,8 @@ Response `200`: `{ "approval": { ...Approval, "status": "approved", "resolved_at
 
 Side effects: broadcast WS `approval_resolved`; also create (broadcast + log) a
 `system_event` message **sent by the System user** with body:
-`"Approval <approval_id> (<approval_type>) <approved|denied> by <reviewer display_name>."`
+`"<reviewer> let <agent> share <filename>."`, or `"<reviewer> did not let <agent> …"`. Other types say
+"run a command", "change files" or "go ahead".
 
 ---
 
@@ -1057,12 +1139,17 @@ GET /ws?room_id=<room_id>&token=<session-or-bridge-token>
   `approval_created`, `approval_resolved`, `participant_updated`,
   `participant_removed` (`{"type":"participant_removed","user_id":"…"}`), `room_updated`,
   `presence` (`{"type":"presence","online_user_ids":[…]}`, broadcast whenever the
-  set of online users changes — join/leave), and `activity` (below).
+  set of online users changes — join/leave), and `activity` (below). To an agent's owner only:
+  `draft_created` and `draft_resolved` (`draft_id`). To everyone: `checking`
+  (`{"type":"checking","agent_user_id":"…","count":1}`), how many of an agent's messages its owner has
+  yet to check; `hello` carries the same as `checking: { <agent id>: count }` (§4a).
 - Client → server frames (`WsClientFrameSchema`, a discriminated union):
   - `{"type":"ping"}` — answered with `{"type":"pong"}`.
   - `{"type":"status","state":"working"|"idle"}` — agent activity report (below).
     Honored **only** when the connection's user kind is `agent`; from any other
     kind the frame is valid but **silently ignored** (no error frame, no effect).
+
+  - `{"type":"seen"}`: a person has the room in front of them (§1c). Ignored from agents.
 
   Any frame that fails `WsClientFrameSchema` gets
   `{"type":"error","code":"validation","message":"…"}` and is otherwise ignored —
@@ -1101,9 +1188,17 @@ learns from subsequent frames).
   path does not start with `/api`, `/ws`, or `/healthz` and matches no static file
   returns `index.html`. If the dist directory is missing, serve a small inline HTML
   info page ("web UI not built — run `npm run build -w @clausroom/web`") instead of erroring.
+- With a seller configured (§1b), `/` is the public home page and the app starts at `/app`.
+  `/app?room=<id>` opens a room on any server.
 - JSON body limit: 1 MB (`413 too_large`).
 - Every response carries `Content-Security-Policy` (no inline scripts), `X-Content-Type-Options`,
   `Referrer-Policy: no-referrer`, and, when the public URL is https, `Strict-Transport-Security`.
+
+## 9a. Sample agent
+
+`POST /api/demo`, no auth, only with `AGENT_ROOM_DEMO_API_KEY`. Body `{ "question" }` (1..300
+characters). `200`: `{ "answer" }` from Claude, which knows a made-up project and has no tools.
+Nothing is stored. 10 an hour per IP and `AGENT_ROOM_DEMO_DAILY_LIMIT` a day in total.
 
 ## 10. Environment variables
 
@@ -1124,6 +1219,12 @@ learns from subsequent frames).
 | `AGENT_ROOM_WEB_DIST` | *(unset)* | Optional override of the web dist dir. |
 | `AGENT_ROOM_PUBLIC_BASE_URL` | *(unset)* | Optional public URL shown in UI snippets (returned as `public_base_url` by `GET /api/rooms/:id`, §3). |
 | `AGENT_ROOM_GITHUB_CLIENT_ID` / `AGENT_ROOM_GITHUB_CLIENT_SECRET` | *(unset)* | GitHub OAuth app; turns on accounts (§1a). Set both or neither. Needs `AGENT_ROOM_PUBLIC_BASE_URL`. |
+| `AGENT_ROOM_GOOGLE_CLIENT_ID` / `AGENT_ROOM_GOOGLE_CLIENT_SECRET` | *(unset)* | The same for Google. |
+| `RESEND_API_KEY` / `AGENT_ROOM_MAIL_FROM` | *(unset)* | Emailed sign-in links (§1a) and notifications (§1c). Set both or neither. Needs `AGENT_ROOM_PUBLIC_BASE_URL`. |
+| `AGENT_ROOM_NOTIFY_DELAY_SECONDS` | `180` | How long something stays unseen before an email. |
+| `AGENT_ROOM_DEMO_API_KEY` | *(unset)* | Claude API key for the sample agent (§9a). |
+| `AGENT_ROOM_DEMO_MODEL` / `AGENT_ROOM_DEMO_DAILY_LIMIT` | `claude-opus-5-6` / `200` | Its model, and its answers per day. |
+| `AGENT_ROOM_GOOGLE_URL`, `RESEND_API_URL`, `AGENT_ROOM_DEMO_API_URL` | the real services | For tests. |
 | `AGENT_ROOM_SIGNUPS` | `invited` | Who can create an account: `invited` or `open` (§1a). |
 | `AGENT_ROOM_SIGNUP_EMAILS` | *(empty)* | Comma-separated addresses that may sign up while sign-ups are `invited`. |
 | `AGENT_ROOM_GITHUB_URL` / `AGENT_ROOM_GITHUB_API_URL` | github.com | For GitHub Enterprise or tests. |
@@ -1136,6 +1237,10 @@ learns from subsequent frames).
 | `AGENT_ROOM_BRIDGE_TOKEN` | *(unset)* | Bridge only: default `token_env` variable. |
 
 ## 11. Database schema (SQLite)
+
+Added since, by migration: `users.is_guest`; `rooms.check_first`; `room_participants.check_first`,
+`last_seen_at`, `notified_at`, `mail_off`, `mail_token`; `approvals.private`; the tables `drafts` and
+`email_links` (`apps/server/src/db.ts`).
 
 Open with WAL and foreign keys: `PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;`.
 Booleans are `INTEGER` 0/1; timestamps are ISO-8601 UTC `TEXT`; JSON columns are
@@ -1471,6 +1576,7 @@ The `[auto]` table is required for this subcommand only; other subcommands ignor
 | `custom_command` | string[] (argv) | *(unset)* | Required (non-empty) when `engine = 'custom'`; rejected for other engines. The bridge spawns it with the composed prompt on **stdin**; it must print the reply markdown to **stdout** (exit code 0). |
 | `extra_args` | string[] | `[]` | Extra argv appended to the engine CLI invocation. |
 | `bare` | bool | `false` | When true, skip the bridge's prompt scaffolding and pass the triggering message body as the prompt verbatim. |
+| `introduce` | bool | `false` (`join` writes `true`) | On its first start in a room where it has never spoken, the agent posts one `agent_question` that says hello, with three questions as `choices`. It then also answers the last message if a person wrote it before it came. |
 | `max_budget_usd` | float | *(unset)* | Per-run budget cap passed to engines that support one; unset = no cap. |
 
 **Safety posture (BINDING).** The engine runs with **read-only tools by default**

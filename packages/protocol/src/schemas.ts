@@ -43,6 +43,8 @@ export const UserSchema = z.object({
   is_admin: z.boolean(),
   /** For agent users: the human user who owns/reviews this agent. Null otherwise. */
   owner_user_id: z.string().nullable(),
+  /** Joined with a room link and a name only; has no way to sign in again elsewhere. */
+  guest: z.boolean().optional(),
   created_at: TimestampSchema,
 });
 export type User = z.infer<typeof UserSchema>;
@@ -77,6 +79,8 @@ export const RoomSchema = z.object({
   created_at: TimestampSchema,
   /** When true, all agent participants are blocked from sending messages. */
   agents_paused: z.boolean(),
+  /** New agents in this room start with `check_first` on. */
+  check_first: z.boolean().optional(),
   archived_at: TimestampSchema.nullable(),
   /**
    * Pinned room summary (markdown, max DEFAULTS.SUMMARY_MAX_CHARS). Null when unset.
@@ -118,6 +122,8 @@ export const ParticipantSchema = z.object({
   can_upload: z.boolean(),
   /** Per-participant pause flag (independent of room.agents_paused). */
   paused: z.boolean(),
+  /** Agents: what it says waits until its owner has checked it (§4a). */
+  check_first: z.boolean().optional(),
   /** The participant's user record, embedded for convenience. */
   user: UserSchema,
 });
@@ -160,6 +166,19 @@ export const MessageSchema = z.object({
   created_at: TimestampSchema,
 });
 export type Message = z.infer<typeof MessageSchema>;
+
+/** An agent's message waiting for its owner; only they can see it. */
+export const DraftSchema = z.object({
+  id: z.string(),
+  room_id: z.string(),
+  agent_user_id: z.string(),
+  message_type: MessageTypeSchema,
+  body_markdown: z.string(),
+  reply_to_message_id: z.string().nullable(),
+  choices: MessageChoicesSchema.nullable(),
+  created_at: TimestampSchema,
+});
+export type Draft = z.infer<typeof DraftSchema>;
 
 export const ArtifactSchema = z.object({
   id: z.string(),
@@ -215,6 +234,31 @@ export const StartSignInRequestSchema = z.object({
 });
 export type StartSignInRequest = z.infer<typeof StartSignInRequestSchema>;
 
+export const GuestJoinRequestSchema = z.object({
+  room_invite: z.string().min(1).max(200),
+  display_name: z.string().trim().min(1).max(60),
+});
+export type GuestJoinRequest = z.infer<typeof GuestJoinRequestSchema>;
+
+export const EmailSignInRequestSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(254),
+  room_invite: z.string().max(200).optional(),
+});
+export type EmailSignInRequest = z.input<typeof EmailSignInRequestSchema>;
+
+export const UpdateMeRequestSchema = z.object({
+  display_name: z.string().trim().min(1).max(100),
+});
+
+/** 'send' may carry the owner's own wording; 'discard' drops the draft. */
+export const RespondDraftRequestSchema = z.object({
+  decision: z.enum(['send', 'discard']),
+  body_markdown: z.string().min(1).max(DEFAULTS.MAX_BODY_CHARS).optional(),
+});
+export type RespondDraftRequest = z.infer<typeof RespondDraftRequestSchema>;
+
+export const UpdateMyAgentRequestSchema = z.object({ check_first: z.boolean() });
+
 export const RoomInviteRequestSchema = z.object({
   role: z.enum(['human', 'observer']).default('human'),
 });
@@ -222,8 +266,10 @@ export type RoomInviteRequest = z.input<typeof RoomInviteRequestSchema>;
 
 export const CreateRoomRequestSchema = z.object({
   name: z.string().min(1).max(200),
+  /** For a room with a client: agents' messages wait for their owner. */
+  check_first: z.boolean().default(false),
 });
-export type CreateRoomRequest = z.infer<typeof CreateRoomRequestSchema>;
+export type CreateRoomRequest = z.input<typeof CreateRoomRequestSchema>;
 
 export const AddParticipantRequestSchema = z.object({
   display_name: z.string().min(1).max(100),
@@ -396,6 +442,8 @@ export const WsHelloFrameSchema = z.object({
   /** User ids currently online (same payload as the 'presence' frame). */
   presence: z.array(z.string()),
   latest_message_id: z.string().nullable(),
+  /** Agent user id to the number of its messages waiting for its owner. */
+  checking: z.record(z.number().int()).optional(),
 });
 export type WsHelloFrame = z.infer<typeof WsHelloFrameSchema>;
 
@@ -456,6 +504,23 @@ export const WsActivityFrameSchema = z.object({
 });
 export type WsActivityFrame = z.infer<typeof WsActivityFrameSchema>;
 
+/** To the agent's owner only. */
+export const WsDraftCreatedFrameSchema = z.object({
+  type: z.literal('draft_created'),
+  draft: DraftSchema,
+});
+export const WsDraftResolvedFrameSchema = z.object({
+  type: z.literal('draft_resolved'),
+  draft_id: z.string(),
+});
+
+/** To everyone: how many of an agent's messages its owner has yet to check. */
+export const WsCheckingFrameSchema = z.object({
+  type: z.literal('checking'),
+  agent_user_id: z.string(),
+  count: z.number().int().nonnegative(),
+});
+
 export const WsPongFrameSchema = z.object({
   type: z.literal('pong'),
 });
@@ -478,6 +543,9 @@ export const WsServerFrameSchema = z.discriminatedUnion('type', [
   WsRoomUpdatedFrameSchema,
   WsPresenceFrameSchema,
   WsActivityFrameSchema,
+  WsDraftCreatedFrameSchema,
+  WsDraftResolvedFrameSchema,
+  WsCheckingFrameSchema,
   WsPongFrameSchema,
   WsErrorFrameSchema,
 ]);
@@ -491,6 +559,8 @@ export type WsServerFrame = z.infer<typeof WsServerFrameSchema>;
 export const WsClientFrameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ping') }),
   z.object({ type: z.literal('status'), state: ActivityStateSchema }),
+  // A person has the room in front of them, so there is no need to email them.
+  z.object({ type: z.literal('seen') }),
 ]);
 export type WsClientFrame = z.infer<typeof WsClientFrameSchema>;
 

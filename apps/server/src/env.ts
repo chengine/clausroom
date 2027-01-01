@@ -46,6 +46,20 @@ const EnvSchema = z.object({
   AGENT_ROOM_PUBLIC_BASE_URL: z.string().min(1).optional(),
   AGENT_ROOM_GITHUB_CLIENT_ID: z.string().min(1).optional(),
   AGENT_ROOM_GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
+  AGENT_ROOM_GOOGLE_CLIENT_ID: z.string().min(1).optional(),
+  AGENT_ROOM_GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+  /** Stand-in for Google's three addresses, for tests. */
+  AGENT_ROOM_GOOGLE_URL: z.string().url().optional(),
+  RESEND_API_KEY: z.string().min(1).optional(),
+  RESEND_API_URL: z.string().url().default('https://api.resend.com'),
+  /** Sender of sign-in links and notifications, e.g. `clausroom <hello@example.com>`. */
+  AGENT_ROOM_MAIL_FROM: z.string().min(3).optional(),
+  AGENT_ROOM_NOTIFY_DELAY_SECONDS: z.coerce.number().positive().default(180),
+  /** Answers visitors' own questions in the home page's sample room; billed to this key. */
+  AGENT_ROOM_DEMO_API_KEY: z.string().min(1).optional(),
+  AGENT_ROOM_DEMO_API_URL: z.string().url().optional(),
+  AGENT_ROOM_DEMO_MODEL: z.string().min(1).default('claude-opus-5-6'),
+  AGENT_ROOM_DEMO_DAILY_LIMIT: z.coerce.number().int().nonnegative().default(200),
   AGENT_ROOM_GITHUB_URL: z.string().url().default('https://github.com'),
   AGENT_ROOM_GITHUB_API_URL: z.string().url().default('https://api.github.com'),
   AGENT_ROOM_SIGNUPS: z.enum(['invited', 'open']).default('invited'),
@@ -69,6 +83,29 @@ export interface GithubConfig {
   clientSecret: string;
   url: string;
   apiUrl: string;
+}
+
+export interface GoogleConfig {
+  clientId: string;
+  clientSecret: string;
+  authorizeUrl: string;
+  tokenUrl: string;
+  userInfoUrl: string;
+}
+
+export interface MailConfig {
+  apiKey: string;
+  apiUrl: string;
+  from: string;
+  /** How long something may stay unseen before its email goes out. */
+  notifyDelayMs: number;
+}
+
+export interface DemoConfig {
+  apiKey: string;
+  apiUrl: string | undefined;
+  model: string;
+  dailyLimit: number;
 }
 
 export interface PaddleConfig {
@@ -109,6 +146,12 @@ export interface ServerConfig {
   publicBaseUrl: string | undefined;
   /** GitHub sign-in, or null when it is not configured. */
   github: GithubConfig | null;
+  /** Google sign-in, or null when it is not configured. */
+  google: GoogleConfig | null;
+  /** Email sign-in and notifications, or null when they are not configured. */
+  mail: MailConfig | null;
+  /** Live answers in the home page's sample room, or null for the prepared ones only. */
+  demo: DemoConfig | null;
   /** Who may create an account: anyone, or only invited people. */
   signups: 'invited' | 'open';
   /** Lowercased addresses that may sign up without a room link. */
@@ -151,6 +194,20 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServerConfig {
   if (clientId && !publicBaseUrl) {
     throw new Error('GitHub sign-in needs AGENT_ROOM_PUBLIC_BASE_URL.');
   }
+  const googleId = e.AGENT_ROOM_GOOGLE_CLIENT_ID;
+  const googleSecret = e.AGENT_ROOM_GOOGLE_CLIENT_SECRET;
+  if ((googleId === undefined) !== (googleSecret === undefined)) {
+    throw new Error('Set both AGENT_ROOM_GOOGLE_CLIENT_ID and AGENT_ROOM_GOOGLE_CLIENT_SECRET, or neither.');
+  }
+  const mailKey = e.RESEND_API_KEY;
+  const mailFrom = e.AGENT_ROOM_MAIL_FROM;
+  if ((mailKey === undefined) !== (mailFrom === undefined)) {
+    throw new Error('Set both RESEND_API_KEY and AGENT_ROOM_MAIL_FROM, or neither.');
+  }
+  if ((googleId || mailKey) && !publicBaseUrl) {
+    throw new Error('Google sign-in and email need AGENT_ROOM_PUBLIC_BASE_URL.');
+  }
+  const googleTest = e.AGENT_ROOM_GOOGLE_URL?.replace(/\/+$/, '');
   const { PADDLE_API_KEY, PADDLE_CLIENT_TOKEN, PADDLE_PRICE_ID, PADDLE_WEBHOOK_SECRET } = e;
   const paddleValues = [PADDLE_API_KEY, PADDLE_CLIENT_TOKEN, PADDLE_PRICE_ID, PADDLE_WEBHOOK_SECRET];
   if (paddleValues.some(Boolean) && !paddleValues.every(Boolean)) {
@@ -194,6 +251,33 @@ export function loadConfig(env: NodeJS.ProcessEnv): ServerConfig {
             apiUrl: e.AGENT_ROOM_GITHUB_API_URL.replace(/\/+$/, ''),
           }
         : null,
+    google:
+      googleId && googleSecret
+        ? {
+            clientId: googleId,
+            clientSecret: googleSecret,
+            authorizeUrl: googleTest ? `${googleTest}/auth` : 'https://accounts.google.com/o/oauth2/v2/auth',
+            tokenUrl: googleTest ? `${googleTest}/token` : 'https://oauth2.googleapis.com/token',
+            userInfoUrl: googleTest ? `${googleTest}/userinfo` : 'https://openidconnect.googleapis.com/v1/userinfo',
+          }
+        : null,
+    mail:
+      mailKey && mailFrom
+        ? {
+            apiKey: mailKey,
+            apiUrl: e.RESEND_API_URL.replace(/\/+$/, ''),
+            from: mailFrom,
+            notifyDelayMs: e.AGENT_ROOM_NOTIFY_DELAY_SECONDS * 1000,
+          }
+        : null,
+    demo: e.AGENT_ROOM_DEMO_API_KEY
+      ? {
+          apiKey: e.AGENT_ROOM_DEMO_API_KEY,
+          apiUrl: e.AGENT_ROOM_DEMO_API_URL,
+          model: e.AGENT_ROOM_DEMO_MODEL,
+          dailyLimit: e.AGENT_ROOM_DEMO_DAILY_LIMIT,
+        }
+      : null,
     signups: e.AGENT_ROOM_SIGNUPS,
     signupEmails: new Set(
       e.AGENT_ROOM_SIGNUP_EMAILS.split(',')

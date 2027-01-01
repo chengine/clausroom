@@ -26,10 +26,6 @@ export function humanSize(bytes: number): string {
   return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${unit}`;
 }
 
-export function shortSha(sha: string): string {
-  return sha.slice(0, 10);
-}
-
 const timeFmt = new Intl.DateTimeFormat(undefined, {
   hour: 'numeric',
   minute: '2-digit',
@@ -76,11 +72,6 @@ export function timeAgo(iso: string): string {
   const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours}h ago`;
   return `${Math.floor(hours / 24)}d ago`;
-}
-
-/** "agent_answer" -> "agent answer" for badges. */
-export function typeLabel(messageType: string): string {
-  return messageType.replaceAll('_', ' ');
 }
 
 export function initials(name: string): string {

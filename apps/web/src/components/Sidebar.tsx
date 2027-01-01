@@ -1,9 +1,9 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
-import type { Approval, Participant, Room } from '@clausroom/protocol';
+import type { Participant, Room } from '@clausroom/protocol';
 import { errorText } from '../api.js';
-import { ApprovalCard, effectiveStatus } from './ApprovalCard.js';
 import { Avatar } from './Avatar.js';
 import { RoomSummary } from './RoomSummary.js';
+import { Switch } from './Switch.js';
 import { PauseIcon, PlayIcon } from './icons.js';
 
 interface SidebarProps {
@@ -14,18 +14,20 @@ interface SidebarProps {
   workingUserIds: ReadonlySet<string>;
   meId: string;
   iAmHuman: boolean;
+  iAmOwner: boolean;
   /** Viewer is a human participant with can_send (summary edit). */
   canSend: boolean;
   colorOf: (userId: string) => string;
   nameOf: (userId: string) => string;
-  approvals: Approval[];
   onUpdateSummary: (summaryMarkdown: string | null) => Promise<void>;
   onSetParticipantPaused: (userId: string, paused: boolean) => Promise<void>;
-  onRespondApproval: (approvalId: string, decision: 'approved' | 'denied') => Promise<void>;
+  /** Turn "Check with me first" on or off for my agent. */
+  onSetCheckFirst: (on: boolean) => Promise<void>;
   /** Surface an action failure to the human (never swallow pause errors). */
   onActionError: (message: string) => void;
   /** "Connect your agent" panel, rendered for human participants (null otherwise). */
   agentPanel?: ReactNode;
+  notifications?: ReactNode;
   hasAgent: boolean;
 }
 
@@ -39,14 +41,17 @@ export function Sidebar({
   canSend,
   colorOf,
   nameOf,
-  approvals,
   onUpdateSummary,
   onSetParticipantPaused,
-  onRespondApproval,
+  onSetCheckFirst,
   onActionError,
   agentPanel,
+  notifications,
+  iAmOwner,
   hasAgent,
 }: SidebarProps) {
+  // Someone who came to ask does not need an agent, so the offer waits at the end.
+  const agentFirst = !hasAgent && iAmOwner;
   const [pauseBusy, setPauseBusy] = useState<string | null>(null);
   const online = new Set(onlineUserIds);
 
@@ -63,7 +68,7 @@ export function Sidebar({
     .filter((p) => p.user.kind !== 'agent' || !byJoined.some((owner) => isAgentOf(p, owner)))
     .map((lead) => [lead, ...byJoined.filter((p) => isAgentOf(p, lead))]);
 
-  const pending = approvals.filter((a) => effectiveStatus(a) === 'pending');
+  const mine = participants.find((p) => p.user.kind === 'agent' && p.user.owner_user_id === meId);
 
   async function togglePause(p: Participant) {
     if (pauseBusy) return;
@@ -80,14 +85,14 @@ export function Sidebar({
   }
 
   function describe(p: Participant): string {
-    if (p.user.kind === 'agent') return online.has(p.user_id) ? 'connected' : 'not connected';
-    const role = p.role === 'human' ? 'guest' : p.role;
+    if (p.user.kind === 'agent') return online.has(p.user_id) ? 'awake' : 'asleep';
+    const role = p.role === 'human' ? 'guest' : p.role === 'observer' ? 'only reading' : p.role;
     return p.user_id === meId ? `you, ${role}` : role;
   }
 
   return (
     <aside className="sidebar" id="room-sidebar">
-      {!hasAgent && agentPanel}
+      {agentFirst && agentPanel}
 
       <section className="sidebar__section">
         <h2 className="sidebar__title">In this room</h2>
@@ -139,27 +144,23 @@ export function Sidebar({
             </li>
           ))}
         </ul>
+        {mine && (
+          <Switch
+            label="Check with me first"
+            hint={
+              mine.check_first
+                ? `You see what ${mine.user.display_name} writes before anyone else does.`
+                : `${mine.user.display_name} answers right away.`
+            }
+            on={mine.check_first === true}
+            onChange={(on) =>
+              void onSetCheckFirst(on).catch((err: unknown) =>
+                onActionError(`Could not change that: ${errorText(err)}`),
+              )
+            }
+          />
+        )}
       </section>
-
-      {pending.length > 0 && (
-        <section className="sidebar__section">
-          <h2 className="sidebar__title">
-            Waiting for approval <span className="count-badge">{pending.length}</span>
-          </h2>
-          <div className="sidebar__approvals">
-            {pending.map((a) => (
-              <ApprovalCard
-                key={a.id}
-                approval={a}
-                meId={meId}
-                nameOf={nameOf}
-                onRespond={onRespondApproval}
-                compact
-              />
-            ))}
-          </div>
-        </section>
-      )}
 
       {room && (
         <RoomSummary
@@ -170,7 +171,8 @@ export function Sidebar({
         />
       )}
 
-      {hasAgent && agentPanel}
+      {!agentFirst && agentPanel}
+      {notifications}
     </aside>
   );
 }

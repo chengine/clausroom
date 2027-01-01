@@ -122,6 +122,8 @@ const AutoSectionSchema = z.object({
   extra_args: z.array(z.string()).default([]),
   /** When true, skip the prompt scaffolding: the triggering message body is the prompt. */
   bare: z.boolean().default(false),
+  /** Say hello once in a new room, with three questions people can tap. */
+  introduce: z.boolean().default(false),
   /** Per-run budget cap for engines that support one; unset = no cap. */
   max_budget_usd: z.number().positive().optional(),
 });

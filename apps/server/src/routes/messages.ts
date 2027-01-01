@@ -14,12 +14,13 @@ import { HttpError, notFound, validation } from '../errors.js';
 import { getAuth, getRoomCtx, roomGuard } from '../auth.js';
 import { effectiveRoomSettings, toMessage, type Store } from '../db.js';
 import {
+  checkBody,
   countTrailingAgentRun,
-  hasInlineBlob,
   redactSecrets,
   type MessageRateLimiter,
 } from '../policy.js';
-import { createAndBroadcastMessage } from '../messageService.js';
+import { createAndBroadcastMessage, type NewMessageInput } from '../messageService.js';
+import { holdMessage } from './drafts.js';
 import type { WsHub } from '../ws.js';
 import { assertRoomOpen } from '../plans.js';
 import { h, parse } from './util.js';
@@ -106,13 +107,7 @@ export function messageRoutes(
         );
       }
 
-      if (hasInlineBlob(body.body_markdown)) {
-        throw new HttpError(
-          422,
-          'inline_blob',
-          'Do not inline file content; upload an artifact instead.',
-        );
-      }
+      checkBody(body.body_markdown);
 
       const artifactIds = body.artifact_ids ?? [];
       for (const artifactId of artifactIds) {
@@ -173,7 +168,7 @@ export function messageRoutes(
       // validation, before storage and broadcast — the original never
       // persists, and the redacted body is not re-validated against the
       // length/inline-blob rules. `choices` entries are not scanned.
-      const message = createAndBroadcastMessage(store, hub, {
+      const input: NewMessageInput = {
         roomId: room.id,
         sender: auth.user,
         messageType: body.message_type,
@@ -183,8 +178,15 @@ export function messageRoutes(
         replyToMessageId: body.reply_to_message_id ?? null,
         confidence: body.confidence ?? null,
         choices: body.choices ?? null,
-      });
+      };
       rateLimiter.record(auth.user.id);
+
+      const ownerId = auth.user.owner_user_id;
+      if (participant.check_first === 1 && ownerId) {
+        res.status(202).json({ held: true, draft_id: holdMessage(store, hub, ownerId, input).id });
+        return;
+      }
+      const message = createAndBroadcastMessage(store, hub, input);
 
       res.status(201).json({ message });
     }),
