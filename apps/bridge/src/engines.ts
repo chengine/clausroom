@@ -334,11 +334,33 @@ export function claudeToolArgs(
 }
 
 /**
+ * Folders the engine's own program lives in: where it is found on PATH, and
+ * where that link leads (for an npm install, the whole node_modules it is in).
+ * Never a folder that holds the home directory, which would undo the sandbox.
+ */
+function programDirs(command: string): string[] {
+  const dirs = [path.dirname(process.execPath)];
+  const found = path.isAbsolute(command) ? command : findOnPath(command);
+  if (found) {
+    dirs.push(path.dirname(found));
+    try {
+      const real = fs.realpathSync(found);
+      const modules = real.indexOf(`${path.sep}node_modules${path.sep}`);
+      dirs.push(modules > 0 ? real.slice(0, modules + '/node_modules'.length) : path.dirname(real));
+    } catch {
+      /* the spawn reports it */
+    }
+  }
+  const home = os.homedir();
+  return [...new Set(dirs)].filter((dir) => !`${home}/`.startsWith(dir.endsWith('/') ? dir : `${dir}/`));
+}
+
+/**
  * Wrap `[command, ...args]` in the OS sandbox so only `roots` are readable and
  * everything the engine needs to run is bound in. Returns the wrapped argv.
- * Best-effort defense-in-depth (untested on this machine); if the wrapper
- * mis-binds, the engine simply fails to spawn and the daemon posts an
- * apologetic reply and keeps running.
+ * scripts/engine-test.mjs runs the real Claude Code CLI through it on Linux and
+ * macOS. If the wrapper mis-binds, the engine fails to start and the daemon
+ * posts an apologetic reply and keeps running.
  */
 export function wrapWithSandbox(
   sandbox: SandboxInfo,
@@ -348,7 +370,7 @@ export function wrapWithSandbox(
   args: readonly string[],
 ): { command: string; args: string[] } {
   const home = os.homedir();
-  const nodeDir = path.dirname(process.execPath);
+  const programs = programDirs(command);
 
   if (sandbox.kind === 'bwrap') {
     const bwrap: string[] = [
@@ -376,11 +398,12 @@ export function wrapWithSandbox(
       '--ro-bind-try', '/etc/nsswitch.conf', '/etc/nsswitch.conf',
       '--ro-bind-try', '/etc/passwd', '/etc/passwd',
       '--ro-bind-try', '/etc/group', '/etc/group',
-      // The node/engine binaries, read-only.
-      '--ro-bind-try', nodeDir, nodeDir,
+      // The node and engine programs, read-only.
+      ...programs.flatMap((dir) => ['--ro-bind-try', dir, dir]),
     ];
     // Claude auth/session dirs: writable so headless runs can persist state.
     bwrap.push('--bind-try', path.join(home, '.claude'), path.join(home, '.claude'));
+    bwrap.push('--bind-try', path.join(home, '.claude.json'), path.join(home, '.claude.json'));
     bwrap.push('--bind-try', path.join(home, '.config', 'claude'), path.join(home, '.config', 'claude'));
     // The engine's own install tree (npm/pnpm global etc.), read-only.
     bwrap.push('--ro-bind-try', path.join(home, '.local'), path.join(home, '.local'));
@@ -394,16 +417,25 @@ export function wrapWithSandbox(
   // darwin: sandbox-exec with a generated SBPL profile (deprecated but present
   // on stock macOS). Default-deny file reads; allow only roots + system paths.
   const subpaths = [
-    '/usr', '/System', '/Library', '/bin', '/sbin', '/private/etc', '/private/var',
-    nodeDir,
+    '/usr', '/System', '/Library', '/bin', '/sbin', '/dev', '/private/etc', '/private/var', '/private/tmp',
+    '/opt/homebrew',
+    ...programs,
     path.join(home, '.claude'),
     path.join(home, '.config', 'claude'),
     path.join(home, '.local'),
+    // Claude Code keeps its sign-in in the keychain.
+    path.join(home, 'Library', 'Keychains'),
     ...new Set(roots),
   ];
   const sbpl = [
     '(version 1)',
     '(deny default)',
+    // What any program needs to start: the dynamic linker, /dev/null and so on.
+    '(import "system.sb")',
+    '(allow file-ioctl)',
+    '(allow ipc-posix-shm*)',
+    '(allow signal (target same-sandbox))',
+    '(allow system-socket)',
     '(allow process*)',
     '(allow sysctl-read)',
     '(allow mach*)',
@@ -411,7 +443,9 @@ export function wrapWithSandbox(
     '(allow file-read-metadata)',
     '(allow file-write* (subpath "/private/tmp") (subpath "/private/var/tmp") ' +
       `(subpath "${path.join(home, '.claude')}") (subpath "${path.join(home, '.config', 'claude')}"))`,
-    `(allow file-read* ${subpaths.map((p) => `(subpath "${p}")`).join(' ')})`,
+    `(allow file-read* (literal "/") ${subpaths.map((p) => `(subpath "${p}")`).join(' ')})`,
+    // ~/.claude.json, and the lock and temporary files written next to it.
+    `(allow file-read* file-write* (prefix "${path.join(home, '.claude.json')}"))`,
   ].join('\n');
   return { command: sandbox.bin, args: ['-p', sbpl, command, ...args] };
 }
