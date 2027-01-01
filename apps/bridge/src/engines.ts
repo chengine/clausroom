@@ -301,7 +301,11 @@ const NAME_LEAK_TOOLS = ['Glob', 'LS'] as const;
 function rootReadMatcher(root: string): string {
   // '//' + absolute-path-without-leading-slash + '/**'. This form confines both
   // the Read and the Grep tool to the subtree on the claude CLI (verified).
-  const abs = root.replace(/\\/g, '/').replace(/^\/+/, '');
+  // On Windows the CLI matches against /c/Users/…, not C:\Users\….
+  const abs = root
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/^([A-Za-z]):/, (_match, drive: string) => drive.toLowerCase());
   return `Read(//${abs}/**)`;
 }
 

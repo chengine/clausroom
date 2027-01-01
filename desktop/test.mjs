@@ -32,9 +32,9 @@ function installClaude() {
       source,
       `using System; using System.IO;
 class Claude { static void Main(string[] a) {
-  if (a.Length > 0 && a[0] == "mcp") { File.AppendAllText(@"${calls}", string.Join(" ", a) + "\n"); return; }
+  if (a.Length > 0 && a[0] == "mcp") { File.AppendAllText(@"${calls}", string.Join(" ", a) + "\\n"); return; }
   Console.In.ReadToEnd();
-  Console.WriteLine("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"v3 wants a money object.\"}");
+  Console.WriteLine("{\\"type\\":\\"result\\",\\"subtype\\":\\"success\\",\\"is_error\\":false,\\"result\\":\\"v3 wants a money object.\\"}");
 } }`,
     );
     const csc = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');

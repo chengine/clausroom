@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest]
+        os: [ubuntu-22.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -43,10 +43,15 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm install -g @anthropic-ai/claude-code
+      - if: runner.os == 'Windows' # npm puts only a .cmd file on PATH; the bridge needs the program itself
+        shell: bash
+        run: |
+          exe=$(find "$(cygpath -u "$(npm root -g)")/@anthropic-ai" -name claude.exe | head -1)
+          cygpath -w "$(dirname "$exe")" >> "$GITHUB_PATH"
       - name: Run the real Claude Code CLI in the sandbox, against a stand-in API
         run: node scripts/engine-test.mjs
         env:
-          EXPECT_SANDBOX: "1"
+          EXPECT_SANDBOX: ${{ runner.os != 'Windows' && '1' || '' }} # Windows has none
 
   desktop:
     name: desktop (${{ matrix.os }})

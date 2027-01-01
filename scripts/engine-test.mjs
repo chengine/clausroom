@@ -36,9 +36,10 @@ const server = http.createServer(async (req, res) => {
   if (main) seen.push(raw);
   const answered = raw.includes('"tool_result"');
   const read = (id, file) => ({ type: 'tool_use', id, name: 'Read', input: { file_path: file } });
+  const grep = { type: 'tool_use', id: 'toolu_grep', name: 'Grep', input: { pattern: 'OUT.*MARK', path: home, output_mode: 'content' } };
   const content =
     main && !answered
-      ? [read('toolu_in', path.join(project, 'inside.txt')), read('toolu_out', path.join(home, 'outside.txt'))]
+      ? [read('toolu_in', path.join(project, 'inside.txt')), read('toolu_out', path.join(home, 'outside.txt')), grep]
       : [{ type: 'text', text: 'Stand-in reply.' }];
   const message = {
     id: 'msg_test',
@@ -79,6 +80,7 @@ for (const key of Object.keys(process.env)) {
 }
 Object.assign(process.env, {
   HOME: home,
+  USERPROFILE: home,
   ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`,
   ANTHROPIC_API_KEY: 'sk-ant-made-up',
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
@@ -118,7 +120,7 @@ try {
   check('claude replies', outcome.kind === 'reply' && outcome.reply === 'Stand-in reply.', JSON.stringify({ outcome, logs }));
   const last = seen.at(-1) ?? '';
   check('claude read the file inside', last.includes('INSIDE-MARKER'), last.slice(-1500));
-  check('claude could not read the file outside', last.includes('toolu_out') && !last.includes('OUTSIDE-MARKER'));
+  check('claude could not read or search outside', last.includes('toolu_out') && last.includes('toolu_grep') && !last.includes('OUTSIDE-MARKER'));
 } finally {
   server.close();
   server.closeAllConnections();
